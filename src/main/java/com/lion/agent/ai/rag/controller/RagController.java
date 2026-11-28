@@ -1,6 +1,8 @@
 package com.lion.agent.ai.rag.controller;
 
+import com.lion.agent.ai.rag.pojo.dto.RagBatchDeleteRequest;
 import com.lion.agent.ai.rag.pojo.dto.RagChatRequest;
+import com.lion.agent.ai.rag.pojo.dto.RagUploadItem;
 import com.lion.agent.ai.rag.util.RagUtils;
 import com.lion.agent.common.R;
 import com.lion.agent.common.exception.BusinessException;
@@ -8,9 +10,12 @@ import com.lion.agent.ai.rag.service.RagDocPreviewService;
 import com.lion.agent.ai.rag.service.RagService;
 import com.lion.agent.ai.rag.splitter.SplitterConfig;
 import com.lion.agent.ai.rag.pojo.vo.RagAnswerVO;
+import com.lion.agent.ai.rag.pojo.vo.RagBatchDeleteVO;
+import com.lion.agent.ai.rag.pojo.vo.RagBatchUploadVO;
 import com.lion.agent.ai.rag.pojo.vo.RagDocPreviewVO;
 import com.lion.agent.ai.rag.pojo.vo.RagDocumentPageVO;
 import com.lion.agent.ai.rag.pojo.vo.RagDocumentVO;
+import com.lion.agent.ai.rag.pojo.vo.RagDocumentVersionVO;
 import com.lion.agent.ai.rag.pojo.vo.RagFileVO;
 import com.lion.agent.ai.rag.pojo.vo.RagImagePageVO;
 import com.lion.agent.ai.rag.pojo.vo.RagParseProgressVO;
@@ -73,7 +78,8 @@ public class RagController {
      */
     @Operation(summary = "上传知识文档(仅保存)",
             description = "multipart 上传, 支持 .pdf/.txt/.md, 上限 20MB; 仅保存文件与元数据(状态=待解析), "
-                    + "需再调用解析接口才会切分向量化入库")
+                    + "需再调用解析接口才会切分向量化入库; 相同内容(SHA-256)重复上传会被拒绝; "
+                    + "同名文档内容变更则覆盖更新(归档旧版本; 旧版已解析过则沿用其切分方案自动重新解析, 否则保持待解析)")
     @PostMapping("/upload")
     public R<RagDocumentVO> upload(
             @Parameter(description = "知识文档文件(.pdf/.txt/.md/.markdown/.docx/.xlsx/.xls/.pptx)", required = true)
@@ -92,6 +98,32 @@ public class RagController {
             throw new BusinessException("读取上传文件失败: " + RagUtils.rootMessage(e));
         }
         return R.ok(ragService.uploadDocument(name, file.getSize(), data));
+    }
+
+    /**
+     * 批量上传知识文档(一次请求多文件): 前端多选后不再逐个文件各发一个请求
+     */
+    @Operation(summary = "批量上传知识文档(仅保存)", description = "multipart 多文件(files 字段), 每个文件走完整上传语义"
+            + "(查重/同名覆盖更新); 单文件失败(格式不支持/内容重复)不阻断其余, "
+            + "返回 { success, fail, items: [{ id, fileName, overwritten, archivedVersionNo }], failures: [{ fileName, message }] }")
+    @PostMapping("/upload-batch")
+    public R<RagBatchUploadVO> uploadBatch(
+            @Parameter(description = "多个知识文档文件(.pdf/.txt/.md/.docx/.xlsx/.xls/.pptx, 单个 ≤ 20MB)", required = true)
+            @RequestParam("files") List<MultipartFile> files) {
+        if (files == null || files.isEmpty()) {
+            throw new BusinessException("请选择要上传的文件");
+        }
+        List<RagUploadItem> items = new java.util.ArrayList<>();
+        for (MultipartFile file : files) {
+            byte[] data;
+            try {
+                data = file.getBytes(); // 空文件转成空数组, 由 Service 统一报"文件内容为空"
+            } catch (Exception e) {
+                throw new BusinessException("读取上传文件失败: " + RagUtils.rootMessage(e));
+            }
+            items.add(new RagUploadItem(file.getOriginalFilename(), file.getSize(), data));
+        }
+        return R.ok(ragService.batchUploadDocuments(items));
     }
 
     /**
@@ -221,6 +253,16 @@ public class RagController {
     }
 
     /**
+     * 批量删除文档(一次请求): 前端勾选多个后不再循环调单个删除接口
+     */
+    @Operation(summary = "批量删除文档", description = "body={\"ids\":[1,2,3]}; 逐个清理向量/片段/图片/历史版本, "
+            + "单条失败(如解析中)不阻断其余, 返回 { success, fail, failures: [{ id, fileName, message }] }")
+    @PostMapping("/documents/batch-delete")
+    public R<RagBatchDeleteVO> batchDeleteDocuments(@Valid @RequestBody RagBatchDeleteRequest req) {
+        return R.ok(ragService.batchDeleteDocuments(req.getIds()));
+    }
+
+    /**
      * 文档内容预览(管理页"预览"弹窗): 按格式返回 native / markdown / text 三种模式。
      * PDF 走浏览器原生查看器; Office 文档复用解析层转 Markdown; txt/md 直接回吐原文。
      */
@@ -242,7 +284,35 @@ public class RagController {
     public ResponseEntity<byte[]> download(
             @Parameter(description = "文档id", required = true, example = "1")
             @PathVariable("id") Long id) {
-        RagFileVO file = ragService.downloadDocument(id);
+        return toDownloadResponse(ragService.downloadDocument(id));
+    }
+
+    /**
+     * 文档历史版本列表(版本历史抽屉): 同名覆盖更新时归档的旧版本, 按版本号倒序
+     */
+    @Operation(summary = "文档历史版本", description = "只含被覆盖归档的旧版本(原文副本 + 当时元数据); 向量始终以当前版本为准")
+    @GetMapping("/documents/{id}/versions")
+    public R<List<RagDocumentVersionVO>> versions(
+            @Parameter(description = "文档id", required = true, example = "1")
+            @PathVariable("id") Long id) {
+        return R.ok(ragService.listVersions(id));
+    }
+
+    /**
+     * 下载历史版本原文(版本历史抽屉"下载"用): 按版本记录的存储方式读取归档副本
+     */
+    @Operation(summary = "下载历史版本原文", description = "按版本记录 storage_type 读取归档副本并回吐, 不暴露对象存储地址")
+    @GetMapping("/documents/{id}/versions/{versionId}/download")
+    public ResponseEntity<byte[]> downloadVersion(
+            @Parameter(description = "文档id", required = true, example = "1")
+            @PathVariable("id") Long id,
+            @Parameter(description = "版本记录id", required = true, example = "1")
+            @PathVariable("versionId") Long versionId) {
+        return toDownloadResponse(ragService.downloadVersion(id, versionId));
+    }
+
+    /** 文件字节 → 带中文文件名与 MIME 的 attachment 响应(当前文档/历史版本共用) */
+    private ResponseEntity<byte[]> toDownloadResponse(RagFileVO file) {
         // RFC 5987 编码文件名(中文/空格安全); 按文档类型回吐正确 MIME(二进制 Office 文档不再当纯文本)
         String encodedName = URLEncoder.encode(file.getFileName(), StandardCharsets.UTF_8)
                 .replace("+", "%20");

@@ -1,5 +1,6 @@
 package com.lion.agent.ai.rag.service;
 
+import com.lion.agent.ai.rag.pojo.dto.RagUploadItem;
 import com.lion.agent.ai.rag.pojo.vo.*;
 import com.lion.agent.ai.rag.splitter.SplitterConfig;
 
@@ -25,6 +26,11 @@ public interface RagService {
      * 上传文档(仅保存, 不解析): 原始文件保存到 upload 目录(文件名加 docId 前缀防重名) →
      * 落 rag_document 元数据(status=待解析, 片段数 0, 切分方式留空)。
      * 切分方式在解析时由前端指定, 上传阶段零模型调用(不产生 embedding 费用)。
+     * <p>
+     * 同名文档再上传: 内容完全相同(SHA-256 一致)直接拒绝; 内容不同则走<b>覆盖更新</b> ——
+     * 旧版本(原文副本 + 元数据)归档到 rag_document_version, 清空旧向量/片段/图片,
+     * 新文件沿用同一 docId; 旧版已解析过则沿用其切分方案自动重新解析替换向量,
+     * 未解析过则保持待解析(切分方式由用户显式选择)。
      *
      * @param fileName 原始文件名(带扩展名)
      * @param fileSize 文件大小(字节)
@@ -32,6 +38,36 @@ public interface RagService {
      * @return 新建的文档记录(状态=待解析)
      */
     RagDocumentVO uploadDocument(String fileName, long fileSize, byte[] data);
+
+    /**
+     * 批量上传(一次请求多文件): 逐个文件走 {@link #uploadDocument} 的完整语义
+     * (查重/覆盖更新/版本归档), 串行处理 —— 同名覆盖会清旧向量并触发自动解析, 并行会产生竞争。
+     * 单文件失败(格式不支持/内容重复/内容为空)不阻断其余, 以明细返回。
+     */
+    RagBatchUploadVO batchUploadDocuments(List<RagUploadItem> items);
+
+    /**
+     * 批量删除文档: 一次请求删多个, 内部逐个删除互不影响;
+     * 部分失败(如文档解析中/不存在)以明细返回, 不阻断其余文档。
+     *
+     * @param ids 文档 id 列表(自动去重, 单次上限 100)
+     */
+    RagBatchDeleteVO batchDeleteDocuments(List<Long> ids);
+
+    /**
+     * 文档历史版本列表(版本历史抽屉): 按版本号倒序, 只含被覆盖归档的旧版本。
+     *
+     * @param docId 文档 id(rag_document 主键)
+     */
+    List<RagDocumentVersionVO> listVersions(Long docId);
+
+    /**
+     * 下载历史版本原文(走后端鉴权, 不暴露对象存储地址)
+     *
+     * @param docId     文档 id
+     * @param versionId 版本记录 id
+     */
+    RagFileVO downloadVersion(Long docId, Long versionId);
 
     /**
      * 触发解析(异步): 校验 + 置"解析中"状态后立即返回, 切分/向量化由 {@code RagParseWorker}

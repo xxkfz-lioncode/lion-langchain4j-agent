@@ -1,14 +1,18 @@
 package com.lion.agent.ai.rag.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.lion.agent.ai.rag.pojo.dto.RagUploadItem;
 import com.lion.agent.ai.rag.pojo.vo.*;
 import com.lion.agent.common.exception.BusinessException;
 
 import com.lion.agent.ai.rag.pojo.entity.RagDocumentEntity;
+import com.lion.agent.ai.rag.pojo.entity.RagDocumentVersionEntity;
 import com.lion.agent.ai.rag.pojo.entity.RagImageEntity;
 import com.lion.agent.ai.rag.pojo.entity.RagSegmentEntity;
 import com.lion.agent.ai.rag.mapper.RagDocumentMapper;
+import com.lion.agent.ai.rag.mapper.RagDocumentVersionMapper;
 import com.lion.agent.ai.rag.mapper.RagImageMapper;
 import com.lion.agent.ai.rag.mapper.RagSegmentMapper;
 import com.lion.agent.ai.rag.rerank.RagRerankProperties;
@@ -23,6 +27,9 @@ import com.lion.agent.ai.rag.splitter.SplitterConfig;
 import com.lion.agent.ai.rag.splitter.SplitterType;
 import com.lion.agent.ai.rag.storage.FileStorage;
 import com.lion.agent.ai.rag.util.RagUtils;
+import com.lion.agent.pojo.entity.User;
+import com.lion.agent.service.UserService;
+import cn.dev33.satoken.stp.StpUtil;
 import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.message.SystemMessage;
@@ -39,13 +46,24 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.format.DateTimeParseException;
+import java.util.HexFormat;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -123,6 +141,10 @@ public class RagServiceImpl implements RagService {
     private final RagSegmentMapper ragSegmentMapper;
     /** 图片表 Mapper: 删除文档时同步清理(提取图片留底) */
     private final RagImageMapper ragImageMapper;
+    /** 用户服务: 上传/解析时取登录昵称作为操作人(仅展示用, 不参与鉴权) */
+    private final UserService userService;
+    /** 历史版本 Mapper: 同名覆盖更新时归档旧版本 */
+    private final RagDocumentVersionMapper ragDocumentVersionMapper;
 
     public RagServiceImpl(ChatModel chatModel,
                           EmbeddingStore<TextSegment> embeddingStore,
@@ -135,6 +157,8 @@ public class RagServiceImpl implements RagService {
                           RagRerankProperties rerankProperties,
                           RagSegmentMapper ragSegmentMapper,
                           RagImageMapper ragImageMapper,
+                          UserService userService,
+                          RagDocumentVersionMapper ragDocumentVersionMapper,
                           @Value("${lion.rag.storage-type:local}") String activeStorageType) {
         this.chatModel = chatModel;
         this.embeddingStore = embeddingStore;
@@ -146,6 +170,8 @@ public class RagServiceImpl implements RagService {
         this.rerankProperties = rerankProperties;
         this.ragSegmentMapper = ragSegmentMapper;
         this.ragImageMapper = ragImageMapper;
+        this.userService = userService;
+        this.ragDocumentVersionMapper = ragDocumentVersionMapper;
         this.storages = storageImpls.stream()
                 .collect(Collectors.toMap(FileStorage::type, Function.identity()));
         FileStorage active = storages.get(activeStorageType);
@@ -162,6 +188,197 @@ public class RagServiceImpl implements RagService {
         return storage != null ? storage : activeStorage;
     }
 
+    /**
+     * 重复文件检测: 按内容 SHA-256 精确比对, 与文件名无关(同名不同内容走覆盖, 不同名同内容拦)。
+     */
+    private RagDocumentEntity findDuplicate(String hash) {
+        return ragDocumentMapper.selectOne(new LambdaQueryWrapper<RagDocumentEntity>()
+                .eq(RagDocumentEntity::getFileHash, hash)
+                .last("LIMIT 1"));
+    }
+
+    /**
+     * 同名覆盖更新: 内容已变更 → 旧版本归档 + 清旧向量 → 主记录沿用同一 docId 切到新版本
+     * → 自动按上次切分方案重新解析(无需"删了重传", 引用/向量元数据里的 docId 保持稳定)。
+     * <p>
+     * 注意对象Key: FileStorage.save 用 "docId_文件名" 命名, 若新版本沿用同一 Key 会覆写旧字节,
+     * 历史版本原文就没了。因此归档副本用 archive_vN_ 前缀、新主文件用 vN_ 前缀, 三者互不覆盖。
+     */
+    private RagDocumentVO overwriteExisting(RagDocumentEntity old, String fileName,
+                                            String type, byte[] data, String hash) {
+        Long docId = old.getId();
+        if (old.getStatus() != null && old.getStatus() == 2) {
+            throw new BusinessException("同名文档「" + fileName + "」正在解析中, 请等待完成后再上传新版本");
+        }
+        int oldVersion = old.getVersionNo() == null ? 1 : old.getVersionNo();
+        int newVersion = oldVersion + 1;
+        String operator = currentOperator();
+
+        // 1. 归档旧版本: 复制原文到独立对象Key, 连同当时的元数据/切分参数落 rag_document_version
+        byte[] oldData;
+        try {
+            oldData = storageOf(old).load(old.getFilePath());
+        } catch (Exception e) {
+            throw new BusinessException("旧版本原文读取失败, 无法覆盖更新: " + RagUtils.rootMessage(e));
+        }
+        String archiveKey = activeStorage.save(docId, "archive_v" + oldVersion + "_" + fileName, oldData);
+        RagDocumentVersionEntity version = new RagDocumentVersionEntity();
+        version.setDocId(docId);
+        version.setVersionNo(oldVersion);
+        version.setFileName(old.getFileName());
+        version.setFileSize(old.getFileSize());
+        version.setFileHash(old.getFileHash());
+        version.setFilePath(archiveKey);
+        version.setStorageType(activeStorage.type());
+        version.setSegmentCount(old.getSegmentCount());
+        version.setSplitterType(old.getSplitterType());
+        version.setSegmentSize(old.getSegmentSize());
+        version.setOverlapSize(old.getOverlapSize());
+        version.setSplitterPattern(old.getSplitterPattern());
+        version.setParseTime(old.getParseTime());
+        version.setUploadBy(old.getUploadBy());
+        version.setArchivedBy(operator);
+        version.setArchivedTime(LocalDateTime.now());
+        version.setCreateTime(old.getCreateTime());
+        ragDocumentVersionMapper.insert(version);
+
+        // 2. 清旧向量/片段/图片(与删除链路同语义, 但保留主记录)
+        embeddingStore.removeAll(MetadataFilterBuilder.metadataKey(META_DOC_ID)
+                .isEqualTo(String.valueOf(docId)));
+        ragSegmentMapper.delete(new LambdaQueryWrapper<RagSegmentEntity>()
+                .eq(RagSegmentEntity::getDocId, docId));
+        List<RagImageEntity> images = ragImageMapper.selectList(
+                new LambdaQueryWrapper<RagImageEntity>().eq(RagImageEntity::getDocId, docId));
+        for (RagImageEntity img : images) {
+            storageOf(old).delete(img.getObjectKey());
+        }
+        ragImageMapper.delete(new LambdaQueryWrapper<RagImageEntity>()
+                .eq(RagImageEntity::getDocId, docId));
+
+        // 3. 新文件写入独立对象Key + 主记录切换到新版本
+        String newKey;
+        try {
+            newKey = activeStorage.save(docId, "v" + newVersion + "_" + fileName, data);
+        } catch (Exception e) {
+            throw new BusinessException("新版本文件保存失败(旧版本已归档): " + RagUtils.rootMessage(e));
+        }
+        RagDocumentEntity cur = new RagDocumentEntity();
+        cur.setId(docId);
+        cur.setFileName(fileName);
+        cur.setFileSize((long) data.length);
+        cur.setFileType(type);
+        cur.setFileHash(hash);
+        cur.setFilePath(newKey);
+        cur.setStorageType(activeStorage.type());
+        cur.setUploadBy(operator);
+        cur.setUpdateBy(operator);
+        cur.setVersionNo(newVersion);
+        cur.setSegmentCount(0);
+        cur.setStatus(0);
+        cur.setProgress(0);
+        cur.setErrorMsg("");
+        ragDocumentMapper.updateById(cur);
+        ragDocumentMapper.update(null, new LambdaUpdateWrapper<RagDocumentEntity>()
+                .eq(RagDocumentEntity::getId, docId)
+                .set(RagDocumentEntity::getParseTime, null)
+                .set(RagDocumentEntity::getParseDurationMs, null));
+        // 旧主文件对象不再被引用(归档副本已独立保留), 删掉避免存储垃圾
+        storageOf(old).delete(old.getFilePath());
+
+        // 4. 自动重新解析仅在旧版本解析过时触发(沿用上次切分方案完成向量替换);
+        //    旧版本从未解析过 → 保持待解析, 由用户显式选择切分方式(不擅自花模型费用)
+        boolean parsedBefore = old.getSplitterType() != null && !old.getSplitterType().isBlank();
+        if (parsedBefore) {
+            SplitterConfig cfg = SplitterConfig.of(old.getSplitterType(), old.getSegmentSize(),
+                    old.getOverlapSize(), old.getSplitterPattern() == null || old.getSplitterPattern().isBlank()
+                            ? null : old.getSplitterPattern());
+            parseDocument(docId, cfg);
+            log.info("文档[{}]覆盖更新: v{} 已归档, 当前 v{}, 沿用上次方案自动重新解析", fileName, oldVersion, newVersion);
+        } else {
+            log.info("文档[{}]覆盖更新: v{} 已归档, 当前 v{}, 旧版本未解析过, 保持待解析", fileName, oldVersion, newVersion);
+        }
+
+        RagDocumentVO vo = toVO(ragDocumentMapper.selectById(docId));
+        vo.setOverwritten(true);
+        vo.setArchivedVersionNo(oldVersion);
+        return vo;
+    }
+
+    @Override
+    public List<RagDocumentVersionVO> listVersions(Long docId) {
+        if (docId == null) {
+            throw new BusinessException("文档 id 不能为空");
+        }
+        return ragDocumentVersionMapper.selectList(new LambdaQueryWrapper<RagDocumentVersionEntity>()
+                        .eq(RagDocumentVersionEntity::getDocId, docId)
+                        .orderByDesc(RagDocumentVersionEntity::getVersionNo))
+                .stream().map(this::toVersionVO).toList();
+    }
+
+    @Override
+    public RagFileVO downloadVersion(Long docId, Long versionId) {
+        RagDocumentVersionEntity v = ragDocumentVersionMapper.selectById(versionId);
+        if (v == null || docId == null || !docId.equals(v.getDocId())) {
+            throw new BusinessException("历史版本不存在: " + versionId);
+        }
+        String type = v.getStorageType();
+        FileStorage storage = type == null ? null : storages.get(type);
+        byte[] data = (storage != null ? storage : activeStorage).load(v.getFilePath());
+        RagFileVO vo = new RagFileVO();
+        vo.setFileName("v" + v.getVersionNo() + "_" + v.getFileName());
+        vo.setFileType(RagUtils.typeOf(v.getFileName()));
+        vo.setData(data);
+        return vo;
+    }
+
+    private RagDocumentVersionVO toVersionVO(RagDocumentVersionEntity v) {
+        RagDocumentVersionVO vo = new RagDocumentVersionVO();
+        vo.setId(v.getId());
+        vo.setDocId(v.getDocId());
+        vo.setVersionNo(v.getVersionNo());
+        vo.setFileName(v.getFileName());
+        vo.setFileSize(v.getFileSize());
+        vo.setFileHash(v.getFileHash());
+        vo.setSegmentCount(v.getSegmentCount());
+        vo.setSplitterType(v.getSplitterType());
+        vo.setSegmentSize(v.getSegmentSize());
+        vo.setOverlapSize(v.getOverlapSize());
+        vo.setSplitterPattern(v.getSplitterPattern());
+        vo.setParseTime(v.getParseTime());
+        vo.setUploadBy(v.getUploadBy());
+        vo.setArchivedBy(v.getArchivedBy());
+        vo.setArchivedTime(v.getArchivedTime());
+        vo.setCreateTime(v.getCreateTime());
+        return vo;
+    }
+
+    /** 字节内容 SHA-256 摘要(hex 小写) */
+    private static String sha256Hex(byte[] data) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("JVM 缺少 SHA-256 算法", e);
+        }
+    }
+
+    /**
+     * 当前操作人显示名: Sa-Token 登录态(loginId = 用户 id) → 昵称;
+     * 查不到用户/非 HTTP 上下文时降级为 id 或 system, 不阻断业务(鉴权由 Sa-Token 拦截器负责)。
+     */
+    private String currentOperator() {
+        try {
+            long uid = StpUtil.getLoginIdAsLong();
+            User user = userService.getById(uid);
+            if (user == null) {
+                return String.valueOf(uid);
+            }
+            return user.getNickname() != null && !user.getNickname().isBlank()
+                    ? user.getNickname() : user.getUsername();
+        } catch (Exception e) {
+            return "system";
+        }
+    }
+
     @Override
     public RagDocumentVO uploadDocument(String fileName, long fileSize, byte[] data) {
         if (fileName == null || fileName.isBlank()) {
@@ -175,11 +392,33 @@ public class RagServiceImpl implements RagService {
             throw new BusinessException("暂不支持 .doc / .ppt 老版二进制格式, 请另存为 .docx / .pptx 后上传");
         }
 
-        // 1. 落 rag_document 元数据: 状态=待解析(0), 片段数 0, 切分方式留空(解析时才指定)
+        String hash = sha256Hex(data);
+        // 1. 相同内容(不论文件名)禁止重复入库 —— 双份向量会让问答重复引用同一来源
+        RagDocumentEntity dup = findDuplicate(hash);
+        if (dup != null) {
+            throw new BusinessException("文件内容已存在:「" + dup.getFileName() + "」(编号 " + dup.getId()
+                    + "), 内容未变更无需重复上传");
+        }
+
+        // 2. 同名文档 + 内容已变更 → 覆盖更新(归档旧版本 → 清旧向量 → 自动重新解析)
+        RagDocumentEntity sameName = ragDocumentMapper.selectOne(new LambdaQueryWrapper<RagDocumentEntity>()
+                .eq(RagDocumentEntity::getFileName, fileName)
+                .orderByDesc(RagDocumentEntity::getId)
+                .last("LIMIT 1"));
+        if (sameName != null) {
+            return overwriteExisting(sameName, fileName, type, data, hash);
+        }
+
+        // 3. 新文档: 落 rag_document 元数据(状态=待解析, 片段数 0, 切分方式留空)
         RagDocumentEntity entity = new RagDocumentEntity();
+        String operator = currentOperator();
         entity.setFileName(fileName);
         entity.setFileSize(fileSize);
         entity.setFileType(type);
+        entity.setFileHash(hash);
+        entity.setUploadBy(operator);
+        entity.setUpdateBy(operator);
+        entity.setVersionNo(1);
         entity.setSegmentCount(0);
         entity.setStatus(0);
         ragDocumentMapper.insert(entity);
@@ -199,6 +438,104 @@ public class RagServiceImpl implements RagService {
             ragDocumentMapper.deleteById(docId);
             throw new BusinessException("文件上传失败: " + RagUtils.rootMessage(e));
         }
+    }
+
+    @Override
+    public RagBatchUploadVO batchUploadDocuments(List<RagUploadItem> items) {
+        if (items == null || items.isEmpty()) {
+            throw new BusinessException("请选择要上传的文件");
+        }
+        long startMs = System.currentTimeMillis();
+        int workers = Math.min(items.size(), 8);
+        ExecutorService pool = Executors.newFixedThreadPool(workers);
+        List<RagBatchUploadVO.Item> successList = new ArrayList<>();
+        List<RagBatchUploadVO.Failure> failures = new ArrayList<>();
+        try {
+            // 阶段1: 并行计算内容 SHA-256(纯 CPU, 大文件是上传阶段的主要开销)
+            Map<RagUploadItem, String> hashes = new ConcurrentHashMap<>();
+            pool.invokeAll(items.stream()
+                    .map(i -> (Callable<Void>) () -> {
+                        hashes.put(i, sha256Hex(i.data()));
+                        return null;
+                    })
+                    .toList());
+
+            // 阶段2: 批次内同内容去重 —— 并行上传会让应用层查重出现"都查不到对方"的窗口
+            // (查重无唯一索引), 同批重复在此直接拦截; 跨请求的并发窗口依旧由 insert 时机保证
+            List<RagUploadItem> deduped = new ArrayList<>();
+            Map<String, RagUploadItem> seen = new LinkedHashMap<>();
+            for (RagUploadItem item : items) {
+                RagUploadItem prev = seen.putIfAbsent(hashes.get(item), item);
+                if (prev != null) {
+                    RagBatchUploadVO.Failure f = new RagBatchUploadVO.Failure();
+                    f.setFileName(item.fileName());
+                    f.setMessage("与本批次内「" + prev.fileName() + "」内容重复");
+                    failures.add(f);
+                } else {
+                    deduped.add(item);
+                }
+            }
+
+            // 阶段3: 按文件名分组上传 —— 不同名并行清理各自的新文档; 同名必须串行
+            // (覆盖更新会清旧向量并触发自动解析, 并行会互相踩踏)
+            Map<String, List<RagUploadItem>> groups = new LinkedHashMap<>();
+            for (RagUploadItem item : deduped) {
+                groups.computeIfAbsent(item.fileName(), k -> new ArrayList<>()).add(item);
+            }
+            List<Callable<GroupResult>> tasks = groups.values().stream()
+                    .map(g -> (Callable<GroupResult>) () -> uploadGroup(g))
+                    .toList();
+            List<Future<GroupResult>> futures = pool.invokeAll(tasks);
+            for (Future<GroupResult> future : futures) {
+                GroupResult r = future.get(); // invokeAll 返回时任务已全部结束, 此处不阻塞
+                successList.addAll(r.items());
+                failures.addAll(r.failures());
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new BusinessException("批量上传被中断, 请重试");
+        } catch (ExecutionException e) {
+            // 任务内已全部捕获业务/IO 异常, 此处仅兜底(理论不可达)
+            throw new BusinessException("批量上传异常: " + RagUtils.rootMessage(e));
+        } finally {
+            pool.shutdownNow();
+        }
+        RagBatchUploadVO vo = new RagBatchUploadVO();
+        vo.setSuccess(successList.size());
+        vo.setFail(failures.size());
+        vo.setItems(successList);
+        vo.setFailures(failures);
+        log.info("批量上传完成: 请求 {} 个, 成功 {}, 失败 {}, 并发 {}, 耗时 {}ms",
+                items.size(), successList.size(), failures.size(), workers, System.currentTimeMillis() - startMs);
+        return vo;
+    }
+
+    /** 组(同名文件)内串行上传, 保持覆盖更新语义的顺序; 任务内不抛出, 结果全部转明细 */
+    private GroupResult uploadGroup(List<RagUploadItem> group) {
+        List<RagBatchUploadVO.Item> ok = new ArrayList<>();
+        List<RagBatchUploadVO.Failure> bad = new ArrayList<>();
+        for (RagUploadItem item : group) {
+            try {
+                RagDocumentVO doc = uploadDocument(item.fileName(), item.fileSize(), item.data());
+                RagBatchUploadVO.Item it = new RagBatchUploadVO.Item();
+                it.setId(doc.getId());
+                it.setFileName(doc.getFileName());
+                it.setOverwritten(Boolean.TRUE.equals(doc.getOverwritten()));
+                it.setArchivedVersionNo(doc.getArchivedVersionNo());
+                ok.add(it);
+            } catch (Exception e) {
+                RagBatchUploadVO.Failure f = new RagBatchUploadVO.Failure();
+                f.setFileName(item.fileName());
+                f.setMessage(RagUtils.rootMessage(e));
+                bad.add(f);
+                log.warn("批量上传: 文件[{}]失败: {}", item.fileName(), f.getMessage());
+            }
+        }
+        return new GroupResult(ok, bad);
+    }
+
+    /** 单组上传结果(并行任务合并回主结果用) */
+    private record GroupResult(List<RagBatchUploadVO.Item> items, List<RagBatchUploadVO.Failure> failures) {
     }
 
     @Override
@@ -236,8 +573,13 @@ public class RagServiceImpl implements RagService {
         entity.setSegmentSize(resolved.segmentSize());
         entity.setOverlapSize(resolved.overlap());
         entity.setSplitterPattern(resolved.pattern() == null ? "" : resolved.pattern());
-        entity.setParseTime(null);
+        entity.setUpdateBy(currentOperator());
         ragDocumentMapper.updateById(entity);
+        // 重新解析期间清掉上次完成时间/耗时(MyBatis-Plus updateById 默认跳过 null 字段, 显式置空)
+        ragDocumentMapper.update(null, new LambdaUpdateWrapper<RagDocumentEntity>()
+                .eq(RagDocumentEntity::getId, id)
+                .set(RagDocumentEntity::getParseTime, null)
+                .set(RagDocumentEntity::getParseDurationMs, null));
 
         // 3. 交给独立线程池异步执行(读文件/切分/向量化为耗时任务, 不占 HTTP 线程)
         parseWorker.executeParse(id);
@@ -264,6 +606,13 @@ public class RagServiceImpl implements RagService {
         vo.setOverlapSize(e.getOverlapSize());
         vo.setSplitterPattern(e.getSplitterPattern());
         vo.setCreateTime(e.getCreateTime());
+        vo.setParseDurationMs(e.getParseDurationMs());
+        vo.setUploadBy(e.getUploadBy());
+        vo.setUpdateBy(e.getUpdateBy());
+        vo.setUpdateTime(e.getUpdateTime());
+        vo.setStorageType(e.getStorageType());
+        vo.setFileHash(e.getFileHash());
+        vo.setVersionNo(e.getVersionNo());
         return vo;
     }
 
@@ -500,12 +849,94 @@ public class RagServiceImpl implements RagService {
         ragImageMapper.delete(new LambdaQueryWrapper<RagImageEntity>()
                 .eq(RagImageEntity::getDocId, id));
 
-        // 3. 再删元数据记录
+        // 3. 连带删除历史版本(归档副本文件 + 版本行), 避免删除主文档后留下孤儿版本
+        List<RagDocumentVersionEntity> versions = ragDocumentVersionMapper.selectList(
+                new LambdaQueryWrapper<RagDocumentVersionEntity>()
+                        .eq(RagDocumentVersionEntity::getDocId, id));
+        for (RagDocumentVersionEntity v : versions) {
+            String type = v.getStorageType();
+            FileStorage storage = type == null ? null : storages.get(type);
+            (storage != null ? storage : activeStorage).delete(v.getFilePath());
+        }
+        if (!versions.isEmpty()) {
+            ragDocumentVersionMapper.delete(new LambdaQueryWrapper<RagDocumentVersionEntity>()
+                    .eq(RagDocumentVersionEntity::getDocId, id));
+        }
+
+        // 4. 再删元数据记录
         ragDocumentMapper.deleteById(id);
-        // 4. 最后删原始文件(按记录的 storage_type 路由; 失败仅告警, 不阻断主流程)
+        // 5. 最后删原始文件(按记录的 storage_type 路由; 失败仅告警, 不阻断主流程)
         storageOf(entity).delete(entity.getFilePath());
         log.info("文档[{}]已删除(含 {} 个向量片段, 存储={}, 对象={})",
                 entity.getFileName(), entity.getSegmentCount(), entity.getStorageType(), entity.getFilePath());
+    }
+
+    @Override
+    public RagBatchDeleteVO batchDeleteDocuments(List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            throw new BusinessException("文档 id 列表不能为空");
+        }
+        List<Long> distinct = ids.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (distinct.isEmpty()) {
+            throw new BusinessException("文档 id 列表不能为空");
+        }
+        if (distinct.size() > 100) {
+            throw new BusinessException("单次最多删除 100 个文档");
+        }
+        long startMs = System.currentTimeMillis();
+        // 每个文档的清理互相独立(Milvus 向量 + rag_segment/rag_image/rag_document_version 三表 + 存储对象),
+        // 属 IO 密集操作, 并行清理; 固定并发上限 8, 避免打满数据库连接池/Milvus 客户端
+        int parallelism = Math.min(distinct.size(), 8);
+        List<Callable<RagBatchDeleteVO.Failure>> tasks = distinct.stream()
+                .map(id -> (Callable<RagBatchDeleteVO.Failure>) () -> deleteOneForBatch(id))
+                .toList();
+        int success = 0;
+        List<RagBatchDeleteVO.Failure> failures = new ArrayList<>();
+        ExecutorService pool = Executors.newFixedThreadPool(parallelism);
+        try {
+            List<Future<RagBatchDeleteVO.Failure>> futures = pool.invokeAll(tasks);
+            for (Future<RagBatchDeleteVO.Failure> future : futures) {
+                RagBatchDeleteVO.Failure f = future.get(); // invokeAll 返回时任务已全部结束, 此处不阻塞
+                if (f == null) {
+                    success++;
+                } else {
+                    failures.add(f);
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new BusinessException("批量删除被中断, 请重试");
+        } catch (ExecutionException e) {
+            // 任务内已全部捕获业务/IO 异常, 此处仅兜底(理论不可达)
+            throw new BusinessException("批量删除异常: " + RagUtils.rootMessage(e));
+        } finally {
+            pool.shutdownNow();
+        }
+        RagBatchDeleteVO result = new RagBatchDeleteVO();
+        result.setSuccess(success);
+        result.setFail(failures.size());
+        result.setFailures(failures);
+        log.info("批量删除完成: 请求 {} 个, 成功 {}, 失败 {}, 并发 {}, 耗时 {}ms",
+                distinct.size(), success, failures.size(), parallelism, System.currentTimeMillis() - startMs);
+        return result;
+    }
+
+    /**
+     * 批量删除的单文档任务: 任务内不抛出(全部转成失败明细), 保证 invokeAll 逐个收集结果;
+     * 返回 null = 删除成功, 返回 Failure = 失败明细(文档名 + 原因, 供前端展示)。
+     */
+    private RagBatchDeleteVO.Failure deleteOneForBatch(Long id) {
+        RagDocumentEntity entity = ragDocumentMapper.selectById(id);
+        RagBatchDeleteVO.Failure failure = new RagBatchDeleteVO.Failure();
+        failure.setId(id);
+        failure.setFileName(entity == null ? String.valueOf(id) : entity.getFileName());
+        try {
+            deleteDocument(id);
+            return null;
+        } catch (Exception e) {
+            failure.setMessage(RagUtils.rootMessage(e));
+            return failure;
+        }
     }
 
     @Override

@@ -101,6 +101,19 @@
         @selection-change="onSelectionChange"
       >
         <el-table-column type="selection" width="46" />
+        <!-- 展开行: 次要元数据(存储/摘要/切分参数/重试/错误详情), 避免主表格列过多 -->
+        <el-table-column type="expand" width="36">
+          <template #default="{ row }">
+            <div class="doc-detail">
+              <div><span>存储方式</span>{{ row.storageType || '-' }}</div>
+              <div><span>内容摘要</span><code :title="row.fileHash">{{ row.hashShort }}</code></div>
+              <div><span>切分参数</span>{{ row.segmentSize ?? '-' }} 字 / 重叠 {{ row.overlapSize ?? '-' }} 字</div>
+              <div><span>解析触发次数</span>{{ row.retryCount ?? 0 }}</div>
+              <div><span>最近更新</span>{{ row.updateTimeText || '-' }}</div>
+              <div><span>错误原因</span>{{ row.errorMsg || '-' }}</div>
+            </div>
+          </template>
+        </el-table-column>
         <!-- 编号列: 生产管理页惯例放第一列(rag_document 主键, 引用溯源/向量片段/日志排错都以它为键) -->
         <el-table-column label="编号" width="80" align="center" prop="id" sortable>
           <template #default="{ row }">
@@ -147,6 +160,11 @@
         <el-table-column label="大小" width="100" align="center" prop="fileSize" sortable>
           <template #default="{ row }">{{ row.sizeText }}</template>
         </el-table-column>
+        <el-table-column label="版本" width="72" align="center" prop="versionNo">
+          <template #default="{ row }">
+            <el-tag size="small" effect="plain" round>v{{ row.versionNo || 1 }}</el-tag>
+          </template>
+        </el-table-column>
         <el-table-column label="切分方式" width="150" align="center">
           <template #default="{ row }">
             <span v-if="row.splitterText" class="split-text" :title="row.splitterTitle">
@@ -155,15 +173,31 @@
             <span v-else>-</span>
           </template>
         </el-table-column>
+        <el-table-column label="上传人" width="110" align="center" prop="uploadBy">
+          <template #default="{ row }">{{ row.uploadBy || '-' }}</template>
+        </el-table-column>
         <!-- prop 用原始 createTime(字典序即时间序); 展示走格式化的 timeText -->
         <el-table-column label="上传时间" width="160" align="center" prop="createTime" sortable>
           <template #default="{ row }">{{ row.timeText }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="230" fixed="right">
+        <el-table-column label="解析时间" width="160" align="center" prop="parseTime" sortable>
+          <template #default="{ row }">{{ row.parseTimeText || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="解析耗时" width="105" align="center" prop="parseDurationMs" sortable>
+          <template #default="{ row }">{{ row.durationText }}</template>
+        </el-table-column>
+        <el-table-column label="最近操作" width="170" align="center">
+          <template #default="{ row }">
+            <div>{{ row.updateBy || '-' }}</div>
+            <div v-if="row.updateTimeText" class="cell-sub">{{ row.updateTimeText }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="290" fixed="right">
           <template #default="{ row }">
             <el-button v-if="row.filePath" link type="info" @click="openPreview(row)">
               预览
             </el-button>
+            <el-button link type="info" @click="openVersions(row)">版本</el-button>
             <el-button
               link
               type="primary"
@@ -331,6 +365,46 @@
       </template>
     </el-dialog>
 
+    <!-- 版本历史抽屉: 同名覆盖更新归档的旧版本(可下载原文副本) -->
+    <el-drawer
+      v-model="versionDrawer.visible"
+      :title="`版本历史 · ${versionDrawer.doc?.fileName || ''}`"
+      size="620px"
+    >
+      <div class="version-current">
+        当前 <b>v{{ versionDrawer.doc?.versionNo || 1 }}</b> · 向量库始终以当前版本为准；
+        同名文档上传新内容会自动归档旧版本，并重新解析替换向量
+      </div>
+      <el-table
+        v-loading="versionDrawer.loading"
+        :data="versionDrawer.list"
+        empty-text="暂无历史版本（同名文档上传新内容后自动归档）"
+      >
+        <el-table-column label="版本" width="72" align="center">
+          <template #default="{ row }">
+            <el-tag size="small" effect="plain" round>v{{ row.versionNo }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="版本信息" min-width="300">
+          <template #default="{ row }">
+            <div>上传：{{ row.uploadBy || '-' }} · {{ formatTimeText(row.createTime) || '-' }}</div>
+            <div class="cell-sub">
+              归档：{{ row.archivedBy || '-' }} · {{ formatTimeText(row.archivedTime) || '-' }}
+              · {{ formatSize(row.fileSize) }} · {{ row.segmentCount ?? 0 }} 片段
+            </div>
+            <div class="cell-sub" :title="row.fileHash">
+              摘要 {{ row.fileHash ? `${row.fileHash.slice(0, 12)}…` : '-' }}
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="80" align="center">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="downloadVersion(row)">下载</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-drawer>
+
     <!-- 片段明细抽屉: 查看切分结果(rag_segment), 支持搜索/复制/跳转向量库 -->
     <RagSegmentDrawer v-model="segDrawer.visible" :document="segDrawer.doc" />
   </div>
@@ -346,12 +420,15 @@ import { init as initPptxPreview } from 'pptx-preview'
 import { renderAsync as renderDocxPreview } from 'docx-preview'
 import * as XLSX from 'xlsx'
 import {
-  uploadRagFile,
+  uploadRagFiles,
   parseRagDocument,
   getRagDocuments,
   deleteRagDocument,
+  batchDeleteRagDocuments,
   downloadRagDocument,
   getRagPreview,
+  getRagVersions,
+  downloadRagVersion,
   getRagSplitters
 } from '@/api/rag'
 import RagSegmentDrawer from '@/components/RagSegmentDrawer.vue'
@@ -513,25 +590,49 @@ function beforeUpload(file) {
   return true
 }
 
-let uploadCount = 0
+/** 待聚合的上传队列 + 防抖定时器: el-upload 对多选的每个文件都会触发一次 http-request, 聚合成一次批量请求 */
+let pendingUploads = []
+let uploadTimer = null
 
-/** 自定义上传: 仅保存文件不解析(解析由「解析」按钮触发); 支持多文件并行 */
-async function handleUpload({ file, onSuccess, onError }) {
-  uploadCount++
+/** 自定义上传钩子: 文件先入队, 200ms 防抖后一次批量提交(仅保存, 不解析) */
+function handleUpload({ file, onSuccess, onError }) {
+  pendingUploads.push({ file, onSuccess, onError })
   uploading.value = true
+  clearTimeout(uploadTimer)
+  uploadTimer = setTimeout(flushUploads, 200)
+}
+
+/** 批量提交: 单文件失败在后端结果里以明细返回, 不影响其余文件 */
+async function flushUploads() {
+  const batch = pendingUploads.splice(0)
+  pendingUploads = []
+  if (!batch.length) {
+    uploading.value = false
+    return
+  }
   try {
-    const data = await uploadRagFile(file)
+    const res = await uploadRagFiles(batch.map((b) => b.file))
+    batch.forEach((b) => b.onSuccess(res))
     await loadDocuments()
-    ElMessage.success(`「${data.fileName}」已上传, 点击「解析」入库`)
-    onSuccess(data)
-  } catch (e) {
-    onError(e)
-  } finally {
-    uploadCount--
-    if (uploadCount <= 0) {
-      uploadCount = 0
-      uploading.value = false
+    const overwrites = (res.items || []).filter((i) => i.overwritten)
+    let msg = `已上传 ${res.success} 个文档`
+    if (overwrites.length) {
+      msg += `, 其中 ${overwrites.length} 个覆盖更新(旧版本已归档)`
     }
+    if (res.fail > 0) {
+      const detail = (res.failures || [])
+        .map((f) => `「${f.fileName}」${f.message}`)
+        .join('；')
+      ElMessage({ type: 'warning', duration: 8000,
+        message: `${msg}; ${res.fail} 个失败: ${detail}` })
+    } else {
+      ElMessage.success(msg)
+    }
+  } catch (e) {
+    batch.forEach((b) => b.onError(e))
+    ElMessage.error('批量上传失败: ' + (e.message || '未知错误'))
+  } finally {
+    uploading.value = false
   }
 }
 
@@ -647,7 +748,7 @@ async function handleDelete(f) {
   }
 }
 
-/** 批量删除勾选文档(含其向量), 统一确认后逐个执行 */
+/** 批量删除勾选文档(含其向量): 一次请求, 后端逐个清理并返回部分失败明细 */
 async function handleBatchDelete() {
   const targets = [...selectionDocs.value]
   if (!targets.length) return
@@ -661,21 +762,23 @@ async function handleBatchDelete() {
     return // 用户取消
   }
   loadingDocs.value = true
-  let fail = 0
   try {
-    for (const f of targets) {
-      try {
-        await deleteRagDocument(f.id)
-      } catch (e) {
-        fail++
-        ElMessage.error(`「${f.fileName}」删除失败: ${e.message || '未知错误'}`)
-      }
+    const res = await batchDeleteRagDocuments(targets.map((f) => f.id))
+    if (res.fail > 0) {
+      const detail = (res.failures || [])
+        .map((f) => `「${f.fileName}」${f.message}`)
+        .join('；')
+      ElMessage({ type: 'warning', duration: 8000,
+        message: `已删除 ${res.success} 个, ${res.fail} 个失败: ${detail}` })
+    } else {
+      ElMessage.success(`已删除 ${res.success} 个文档`)
     }
+  } catch (e) {
+    ElMessage.error('批量删除失败: ' + (e.message || '未知错误'))
   } finally {
     loadingDocs.value = false
     await refreshAfterChange()
   }
-  if (fail === 0) ElMessage.success('所选文档已删除')
 }
 
 /** 下载文档原文: blob → 临时 URL 触发浏览器保存(文件名用原始文件名) */
@@ -868,6 +971,41 @@ function cleanupPreview() {
   previewDlg.value.activeSheet = ''
 }
 
+// ---------------- 版本历史 ----------------
+
+/** 版本历史抽屉状态: 列表由 GET /documents/{id}/versions 拉取(归档的旧版本) */
+const versionDrawer = ref({ visible: false, doc: null, loading: false, list: [] })
+
+async function openVersions(row) {
+  versionDrawer.value = { visible: true, doc: row, loading: true, list: [] }
+  try {
+    versionDrawer.value.list = await getRagVersions(row.id)
+  } catch (e) {
+    ElMessage.error('版本历史加载失败: ' + (e.message || '未知错误'))
+  } finally {
+    versionDrawer.value.loading = false
+  }
+}
+
+/** 下载归档版本原文(blob → 浏览器保存, 文件名带版本号前缀) */
+async function downloadVersion(v) {
+  const doc = versionDrawer.value.doc
+  if (!doc) return
+  try {
+    const res = await downloadRagVersion(doc.id, v.id)
+    const url = URL.createObjectURL(res.data)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `v${v.versionNo}_${v.fileName}`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+  } catch (e) {
+    ElMessage.error('版本下载失败: ' + (e.message || '未知错误'))
+  }
+}
+
 // ---------------- 表格勾选 ----------------
 
 /** 当前勾选行(el-table selection 事件) */
@@ -914,6 +1052,16 @@ function formatTimeText(t) {
   )
 }
 
+/** 毫秒 → 人类可读耗时 */
+function formatDuration(ms) {
+  if (ms == null || ms < 0) return '-'
+  if (ms < 1000) return `${ms}ms`
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`
+  const m = Math.floor(ms / 60000)
+  const s = Math.round((ms % 60000) / 1000)
+  return s ? `${m}m${s}s` : `${m}m`
+}
+
 /** el-select clearable 清空后值可能为 undefined/''/null, 统一成"不传" */
 function norm(v) {
   return v === null || v === undefined || v === '' ? undefined : v
@@ -936,6 +1084,10 @@ async function loadDocuments(silent = false) {
       ...d,
       sizeText: formatSize(d.fileSize),
       timeText: formatTimeText(d.createTime),
+      parseTimeText: formatTimeText(d.parseTime),
+      updateTimeText: formatTimeText(d.updateTime),
+      durationText: formatDuration(d.parseDurationMs),
+      hashShort: d.fileHash ? `${d.fileHash.slice(0, 12)}…` : '-',
       splitterText: splitterLabel(d),
       splitterTitle: `切分方式: ${splitterLabel(d)}${d.splitterPattern ? ` · 正则 ${d.splitterPattern}` : ''}`
     }))
@@ -1004,6 +1156,42 @@ onMounted(async () => {
   justify-content: flex-end;
   margin-top: 12px;
 }
+.cell-sub {
+  font-size: 11px;
+  color: #a8abb2;
+  line-height: 1.4;
+}
+.doc-detail {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 24px;
+  padding: 10px 24px 12px 92px;
+  font-size: 12px;
+  color: #303133;
+  background: #fafcff;
+}
+.doc-detail > div {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.doc-detail span {
+  display: inline-block;
+  width: 96px;
+  color: #909399;
+}
+.doc-detail code { font-family: Consolas, Monaco, monospace; }
+.version-current {
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: 6px;
+  background: #f4f8ff;
+  border: 1px solid #d9e8ff;
+  font-size: 12px;
+  line-height: 1.7;
+  color: #606266;
+}
+.version-current b { color: #409eff; }
 
 .toolbar-right {
   display: flex;

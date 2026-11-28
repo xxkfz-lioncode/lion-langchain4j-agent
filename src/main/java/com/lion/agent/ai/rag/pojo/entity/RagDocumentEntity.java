@@ -30,6 +30,18 @@ public class RagDocumentEntity {
     /** 文件类型(扩展名小写, 如 pdf/txt/md) */
     private String fileType;
 
+    /** 文件内容 SHA-256 摘要(hex, 64 字符): 上传时计算, 用于重复文件检测 */
+    private String fileHash;
+
+    /** 上传人(登录昵称, 上传时记录) */
+    private String uploadBy;
+
+    /** 最近操作人(上传 / 触发解析的登录昵称) */
+    private String updateBy;
+
+    /** 当前版本号(首次上传=1; 同名覆盖更新 +1, 被替换的旧版本归档到 rag_document_version) */
+    private Integer versionNo;
+
     /** 切分方式编码(见 SplitterType, 如 recursive/paragraph/regex) */
     private String splitterType;
 
@@ -68,6 +80,9 @@ public class RagDocumentEntity {
 
     /** 最近一次解析完成时间 */
     private LocalDateTime parseTime;
+
+    /** 最近一次解析耗时(毫秒, 触发到收尾; 失败也记录便于排查) */
+    private Long parseDurationMs;
 
     /** 上传时间(数据库自动维护) */
     private LocalDateTime createTime;

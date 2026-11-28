@@ -118,6 +118,7 @@ public class RagParseWorker {
         }
         log.info("文档[{}]异步解析开始: 类型 {}, 块大小 {}/重叠 {}", entity.getFileName(),
                 entity.getFileType(), entity.getSegmentSize(), entity.getOverlapSize());
+        long startMs = System.currentTimeMillis(); // 解析耗时(触发到收尾, 含向量化/VLM 描述)
         try {
             // 1. 读取原始文件(按 storage_type 路由) → 元素流(标题/段落/表格/列表/图片)
             byte[] data = storageOf(entity).load(entity.getFilePath());
@@ -171,7 +172,8 @@ public class RagParseWorker {
                     .set(RagDocumentEntity::getProgress, 100)
                     .set(RagDocumentEntity::getSegmentCount, total)
                     .set(RagDocumentEntity::getErrorMsg, "")
-                    .set(RagDocumentEntity::getParseTime, LocalDateTime.now()));
+                    .set(RagDocumentEntity::getParseTime, LocalDateTime.now())
+                    .set(RagDocumentEntity::getParseDurationMs, System.currentTimeMillis() - startMs));
             log.info("文档[{}]解析完成: 入库 {} 个片段(元素 {} 个)", entity.getFileName(), total, elements.size());
         } catch (Exception e) {
             // 失败收尾: 清理本次已写入的部分向量, 状态=失败 + 错误原因落库(可观测/可重试)
@@ -189,7 +191,8 @@ public class RagParseWorker {
                     .set(RagDocumentEntity::getProgress, 0)
                     .set(RagDocumentEntity::getSegmentCount, 0)
                     .set(RagDocumentEntity::getErrorMsg,
-                            RagUtils.snippet(RagUtils.rootMessage(e), ERROR_MSG_MAX)));
+                            RagUtils.snippet(RagUtils.rootMessage(e), ERROR_MSG_MAX))
+                    .set(RagDocumentEntity::getParseDurationMs, System.currentTimeMillis() - startMs));
         }
     }
 

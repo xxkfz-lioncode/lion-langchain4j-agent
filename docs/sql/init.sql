@@ -101,6 +101,10 @@ CREATE TABLE IF NOT EXISTS `rag_document` (
     `file_name`     VARCHAR(255) NOT NULL COMMENT '文件名(带扩展名)',
     `file_size`     BIGINT       NOT NULL DEFAULT 0 COMMENT '文件大小(字节)',
     `file_type`     VARCHAR(16)  NOT NULL DEFAULT '' COMMENT '文件类型(扩展名小写, 如 pdf/txt/md/docx/xlsx/pptx)',
+    `file_hash`     VARCHAR(64)  NULL COMMENT '文件内容 SHA-256(hex): 上传时计算用于重复检测',
+    `upload_by`     VARCHAR(64)  NULL COMMENT '上传人(登录昵称)',
+    `update_by`     VARCHAR(64)  NULL COMMENT '最近操作人(上传/触发解析的登录昵称)',
+    `version_no`    INT          NOT NULL DEFAULT 1 COMMENT '当前版本号(首次上传=1, 同名覆盖更新递增)',
     -- 切分参数: 上传时为空(尚未选定), 解析时由用户所选方案写入; 不给默认值, 避免待解析文档显示"假参数"
     `splitter_type` VARCHAR(32)  DEFAULT NULL COMMENT '切分方式: recursive/paragraph/sentence/line/word/character/regex; NULL=未解析时未指定',
     `segment_size`  INT          DEFAULT NULL COMMENT '切分块大小(字符), NULL=未指定',
@@ -114,12 +118,49 @@ CREATE TABLE IF NOT EXISTS `rag_document` (
     `error_msg`     VARCHAR(500) NULL COMMENT '最近一次解析失败的错误原因(成功为空)',
     `retry_count`   INT          NOT NULL DEFAULT 0 COMMENT '累计解析触发次数(含失败)',
     `parse_time`    DATETIME     NULL COMMENT '最近一次解析完成时间',
+    `parse_duration_ms` BIGINT NULL COMMENT '最近一次解析耗时(毫秒, 触发到收尾)',
     `create_time`   DATETIME     DEFAULT CURRENT_TIMESTAMP COMMENT '上传时间',
     `update_time`   DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     PRIMARY KEY (`id`),
-    KEY `idx_create_time` (`create_time`)
+    KEY `idx_create_time` (`create_time`),
+    KEY `idx_file_hash` (`file_hash`)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='RAG 知识库文档表';
+
+-- ★ 存量库升级(本功能上线前已建库的环境手动执行一次, 新库用上面的 CREATE TABLE 即可):
+-- ALTER TABLE `rag_document`
+--     ADD COLUMN `file_hash` VARCHAR(64) NULL COMMENT '文件内容 SHA-256(hex): 重复检测用' AFTER `file_type`,
+--     ADD COLUMN `upload_by` VARCHAR(64) NULL COMMENT '上传人(登录昵称)' AFTER `file_hash`,
+--     ADD COLUMN `update_by` VARCHAR(64) NULL COMMENT '最近操作人' AFTER `upload_by`,
+--     ADD COLUMN `version_no` INT NOT NULL DEFAULT 1 COMMENT '当前版本号' AFTER `update_by`,
+--     ADD COLUMN `parse_duration_ms` BIGINT NULL COMMENT '最近一次解析耗时(毫秒)' AFTER `parse_time`,
+--     ADD INDEX `idx_file_hash` (`file_hash`);
+
+-- 文档历史版本表(同名文档改内容后重新上传 → 旧版本归档, 可查看/下载原文; 向量以最新版本为准)
+DROP TABLE IF EXISTS `rag_document_version`;
+CREATE TABLE IF NOT EXISTS `rag_document_version` (
+    `id`            BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+    `doc_id`        BIGINT       NOT NULL COMMENT '所属文档 id(rag_document.id)',
+    `version_no`    INT          NOT NULL COMMENT '版本号(被替换时的 rag_document.version_no)',
+    `file_name`     VARCHAR(255) NOT NULL COMMENT '原始文件名',
+    `file_size`     BIGINT       NOT NULL DEFAULT 0 COMMENT '文件大小(字节)',
+    `file_hash`     VARCHAR(64)  NULL COMMENT '该版本内容 SHA-256(hex)',
+    `file_path`     VARCHAR(512) NOT NULL COMMENT '归档副本对象Key(独立文件名, 不被新版本覆写)',
+    `storage_type`  VARCHAR(16)  NOT NULL DEFAULT 'local' COMMENT '归档副本存储方式: local / minio',
+    `segment_count` INT          NOT NULL DEFAULT 0 COMMENT '该版本入库片段数',
+    `splitter_type` VARCHAR(32)  NULL COMMENT '该版本切分方式',
+    `segment_size`  INT          NULL COMMENT '切分块大小(字符)',
+    `overlap_size`  INT          NULL COMMENT '相邻块重叠(字符)',
+    `splitter_pattern` VARCHAR(255) NULL COMMENT '正则切分的正则',
+    `parse_time`    DATETIME     NULL COMMENT '该版本最近一次解析完成时间',
+    `upload_by`     VARCHAR(64)  NULL COMMENT '该版本上传人',
+    `archived_by`   VARCHAR(64)  NULL COMMENT '归档操作人(触发覆盖更新的登录昵称)',
+    `archived_time` DATETIME     NULL COMMENT '归档时间(= 覆盖更新时间)',
+    `create_time`   DATETIME     DEFAULT CURRENT_TIMESTAMP COMMENT '该版本原始上传时间',
+    PRIMARY KEY (`id`),
+    KEY `idx_doc_version` (`doc_id`, `version_no`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='RAG 文档历史版本表';
 
 -- 知识库片段表(混合检索的 BM25 关键词路数据源 + 后续分段预览打底):
 -- 解析成功后与 Milvus 向量同步落库(同一批片段, 以最后成功解析的一次为准),

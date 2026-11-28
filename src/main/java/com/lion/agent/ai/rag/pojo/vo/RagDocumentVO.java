@@ -43,6 +43,33 @@ public class RagDocumentVO {
     /** 最近一次解析完成时间 */
     private LocalDateTime parseTime;
 
+    /** 最近一次解析耗时(毫秒) */
+    private Long parseDurationMs;
+
+    /** 上传人(登录昵称) */
+    private String uploadBy;
+
+    /** 最近操作人(上传 / 触发解析) */
+    private String updateBy;
+
+    /** 最近更新时间(数据库自动维护) */
+    private LocalDateTime updateTime;
+
+    /** 存储方式: local / minio */
+    private String storageType;
+
+    /** 内容 SHA-256 摘要(前端详情展示短码即可) */
+    private String fileHash;
+
+    /** 当前版本号(首次上传=1, 同名覆盖更新递增) */
+    private Integer versionNo;
+
+    /** 仅上传接口返回: 本次是否为同名覆盖更新 */
+    private Boolean overwritten;
+
+    /** 仅上传接口返回: 覆盖时刚归档的旧版本号 */
+    private Integer archivedVersionNo;
+
     /** 切分方式编码(见 SplitterType, 如 recursive/paragraph/regex) */
     private String splitterType;
 

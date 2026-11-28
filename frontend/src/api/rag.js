@@ -2,12 +2,23 @@ import request from './request'
 
 /**
  * 上传知识文档(multipart, 仅保存不解析 — 切分入库走 parseRagDocument)
+ * 同名且内容变更 = 覆盖更新: 旧版本归档 + 自动重新解析; 返回 { ..., overwritten, archivedVersionNo, versionNo }
  * 返回 { id, fileName, fileSize, fileType, filePath, segmentCount: 0, status: 0, createTime }
  */
 export const uploadRagFile = (file) => {
   const formData = new FormData()
   formData.append('file', file)
   return request.post('/api/rag/upload', formData)
+}
+
+/**
+ * 批量上传(一次请求多文件, 前端不再逐个文件各发一个请求): FormData 追加多个 files 字段
+ * 返回 { success, fail, items: [{ id, fileName, overwritten, archivedVersionNo }], failures }
+ */
+export const uploadRagFiles = (files) => {
+  const formData = new FormData()
+  files.forEach((f) => formData.append('files', f))
+  return request.post('/api/rag/upload-batch', formData)
 }
 
 /**
@@ -41,6 +52,13 @@ export const getRagDocuments = (params) => request.get('/api/rag/documents', { p
 export const deleteRagDocument = (id) => request.delete(`/api/rag/documents/${id}`)
 
 /**
+ * 批量删除文档(一次请求, 不再前端循环逐个调): body = { ids: [1,2,3] }
+ * 返回 { success, fail, failures: [{ id, fileName, message }] } —— 单条失败不阻断其余
+ */
+export const batchDeleteRagDocuments = (ids) =>
+  request.post('/api/rag/documents/batch-delete', { ids })
+
+/**
  * 文档片段明细(片段抽屉): rag_segment 表数据(切分原文视角), 按片段序号升序物理分页
  * params = { page(1起), size(默认20), keyword(片段内容关键字, 可空) }
  * 返回 { total, pages, page, size, records: [{ id, seq, page, charCount, content }] }
@@ -54,6 +72,13 @@ export const getRagSegments = (id, params = {}) =>
  */
 export const downloadRagDocument = (id) =>
   request.get(`/api/rag/documents/${id}/download`, { responseType: 'blob' })
+
+/** 文档历史版本列表(同名覆盖更新归档的旧版本, 按版本号倒序) */
+export const getRagVersions = (id) => request.get(`/api/rag/documents/${id}/versions`)
+
+/** 下载历史版本原文(blob): 保存名建议 v{versionNo}_{fileName} */
+export const downloadRagVersion = (id, versionId) =>
+  request.get(`/api/rag/documents/${id}/versions/${versionId}/download`, { responseType: 'blob' })
 
 /**
  * 文档内容预览(只读): 返回 { fileName, fileType, mode, content, truncated, imageCount }
