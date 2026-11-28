@@ -52,20 +52,16 @@ public class PdfElementParser implements ElementParser {
     /** 单图字节上限(转 PNG 后): 超大不入库 */
     private static final int MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
-    /** 图片提取开关(lion.rag.pdf.image-extract, 默认开: 提取无模型费用, 仅存盘+落表) */
-    private final boolean imageExtractEnabled;
     /** 激活存储: 图片统一落"新上传走激活存储"的同一去处(local/minio 随配置) */
     private final FileStorage activeStorage;
 
     public PdfElementParser(List<FileStorage> storageImpls,
-                            @Value("${lion.rag.storage-type:local}") String activeStorageType,
-                            @Value("${lion.rag.pdf.image-extract:true}") boolean imageExtractEnabled) {
+                            @Value("${lion.rag.storage-type:local}") String activeStorageType) {
         // local/minio 两个实现同时注册为 Bean, 按激活配置挑选(与 RagParseWorker/RagServiceImpl 一致)
         this.activeStorage = storageImpls.stream()
                 .filter(s -> activeStorageType.equals(s.type()))
                 .findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("未知的存储方式: " + activeStorageType));
-        this.imageExtractEnabled = imageExtractEnabled;
     }
 
     @Override
@@ -93,10 +89,8 @@ public class PdfElementParser implements ElementParser {
                             p, com.lion.agent.ai.rag.util.RagUtils.rootMessage(e));
                 }
 
-                // ---- 2. 该页的内嵌图片 → FileStorage 存储 + IMAGE 元素(不参与向量化, 落 rag_image 留底) ----
-                if (imageExtractEnabled) {
-                    elements.addAll(extractImages(pdf, p, ctx));
-                }
+                // ---- 2. 该页的内嵌图片 → FileStorage 存储 + IMAGE 元素(恒定提取; 描述由 VLM 生成后参与检索) ----
+                elements.addAll(extractImages(pdf, p, ctx));
 
                 // ---- 3. 正文(剔除表格区域文字) ----
                 String body = extractBodyText(pdf, p, tableRects);

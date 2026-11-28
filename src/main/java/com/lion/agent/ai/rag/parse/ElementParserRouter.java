@@ -18,12 +18,14 @@ public class ElementParserRouter {
                                DocxElementParser docxParser,
                                XlsxElementParser xlsxParser,
                                PdfElementParser pdfParser,
+                               PptElementParser pptParser,
                                TextElementParser textParser) {
         this.parsers = Map.of(
                 "md", mdParser,
                 "docx", docxParser,
                 "xlsx", xlsxParser,
                 "xls", xlsxParser,
+                "pptx", pptParser,
                 "pdf", pdfParser,
                 "txt", textParser);
     }

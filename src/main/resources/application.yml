@@ -204,10 +204,20 @@ lion:
     # 原始文件存储方式: local = 本地 upload 目录(默认, 零依赖) / minio = 对象存储(lion.minio.* 配置)
     # 切到 minio 后新上传文件进 MinIO; 存量本地文件仍按 rag_document.storage_type 走对应存储, 无需迁移
     storage-type: ${RAG_STORAGE_TYPE:minio}
-    pdf:
-      # PDF 内嵌图片提取开关: 提取后存 FileStorage + 落 rag_image 留底(无模型费用);
-      # VLM 看图说话未实现前图片不参与向量检索, 仅留底供后续填充 caption
-      image-extract: true
+    # PDF/PPT 内嵌图片恒定提取(无开关): 存 FileStorage + 落 rag_image;
+    # 描述由下方 vlm 看图说话生成, 生成后作为文本片段参与检索
+    # ---- 图片看图说话(VLM): 解析收尾后把 rag_image 中的图片发给视觉大模型生成描述 ----
+    # 描述回写 rag_image.caption, 并作为 elementType=image 的片段入向量/rag_segment 参与问答检索;
+    # enabled=false 时维持旧语义(仅留底不检索), 已生成的 caption 不受影响; 单图失败只跳过不阻断
+    vlm:
+      enabled: ${RAG_VLM_ENABLED:true}
+      model: ${QWEN_VL_MODEL:qwen3-vl-plus}
+      base-url: ${QWEN_VL_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+      # 与问答/向量化同一把 DashScope 密钥
+      api-key: ${QWEN_API_KEY:}
+      # 单文档最多描述的图片数(防超大文档费用失控, 超出部分保持"待生成")
+      max-images-per-doc: ${RAG_VLM_MAX_IMAGES:20}
+      timeout-seconds: ${RAG_VLM_TIMEOUT:60}
     # 上传文件保存目录(storage-type=local 时使用): 相对运行目录, 不存在会自动创建(已被 .gitignore 忽略)
     upload-dir: upload
     # 启动时是否把 src/main/resources/docs 下的文档灌入向量库(MilvusEmbeddingStore 追加式写入, 不查重):

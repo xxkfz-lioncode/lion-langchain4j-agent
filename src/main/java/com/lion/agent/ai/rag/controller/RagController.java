@@ -4,9 +4,12 @@ import com.lion.agent.ai.rag.pojo.dto.RagChatRequest;
 import com.lion.agent.ai.rag.util.RagUtils;
 import com.lion.agent.common.R;
 import com.lion.agent.common.exception.BusinessException;
+import com.lion.agent.ai.rag.service.RagDocPreviewService;
 import com.lion.agent.ai.rag.service.RagService;
 import com.lion.agent.ai.rag.splitter.SplitterConfig;
 import com.lion.agent.ai.rag.pojo.vo.RagAnswerVO;
+import com.lion.agent.ai.rag.pojo.vo.RagDocPreviewVO;
+import com.lion.agent.ai.rag.pojo.vo.RagDocumentPageVO;
 import com.lion.agent.ai.rag.pojo.vo.RagDocumentVO;
 import com.lion.agent.ai.rag.pojo.vo.RagFileVO;
 import com.lion.agent.ai.rag.pojo.vo.RagImagePageVO;
@@ -55,9 +58,12 @@ import java.util.List;
 public class RagController {
 
     private final RagService ragService;
+    /** 文档预览(与 RagService 解耦: 只读解析, 不碰向量/片段表) */
+    private final RagDocPreviewService previewService;
 
-    public RagController(RagService ragService) {
+    public RagController(RagService ragService, RagDocPreviewService previewService) {
         this.ragService = ragService;
+        this.previewService = previewService;
     }
 
     /**
@@ -70,14 +76,14 @@ public class RagController {
                     + "需再调用解析接口才会切分向量化入库")
     @PostMapping("/upload")
     public R<RagDocumentVO> upload(
-            @Parameter(description = "知识文档文件(.pdf/.txt/.md)", required = true)
+            @Parameter(description = "知识文档文件(.pdf/.txt/.md/.markdown/.docx/.xlsx/.xls/.pptx)", required = true)
             @RequestParam("file") MultipartFile file) {
         if (file == null || file.isEmpty()) {
             throw new BusinessException("请选择要上传的文件");
         }
         String name = file.getOriginalFilename();
         if (!RagUtils.isSupported(name)) {
-            throw new BusinessException("仅支持 .txt / .md / .pdf 格式的知识文档");
+            throw new BusinessException("仅支持 .txt / .md / .markdown / .pdf / .docx / .xlsx / .xls / .pptx 格式的知识文档");
         }
         byte[] data;
         try {
@@ -117,12 +123,27 @@ public class RagController {
     }
 
     /**
-     * 文档列表(文件列表页数据源)
+     * 文档列表(文件列表页数据源): 服务端分页, 支持文件名关键字/状态/格式/上传时间范围筛选
      */
-    @Operation(summary = "文档列表", description = "按编号排序, 供前端文件列表展示")
+    @Operation(summary = "文档列表", description = "服务端分页; 筛选: keyword 文件名关键字, "
+            + "status 0待解析/1已解析/2解析中/3失败, fileType 格式编码, startDate/endDate 上传时间范围(yyyy-MM-dd, 含当日)")
     @GetMapping("/documents")
-    public R<List<RagDocumentVO>> documents() {
-        return R.ok(ragService.listDocuments());
+    public R<RagDocumentPageVO> documents(
+            @Parameter(description = "页码, 从 1 起", example = "1")
+            @RequestParam(defaultValue = "1") long page,
+            @Parameter(description = "每页条数(1~100)", example = "10")
+            @RequestParam(defaultValue = "10") long size,
+            @Parameter(description = "状态: 0待解析 1已解析 2解析中 3失败", example = "3")
+            @RequestParam(required = false) Integer status,
+            @Parameter(description = "格式: pdf/docx/pptx/xlsx/xls/md/txt", example = "pdf")
+            @RequestParam(required = false) String fileType,
+            @Parameter(description = "上传时间起(yyyy-MM-dd, 含当日)", example = "2026-11-01")
+            @RequestParam(required = false) String startDate,
+            @Parameter(description = "上传时间止(yyyy-MM-dd, 含当日)", example = "2026-11-30")
+            @RequestParam(required = false) String endDate,
+            @Parameter(description = "文件名关键字", example = "测试")
+            @RequestParam(required = false) String keyword) {
+        return R.ok(ragService.listDocuments(page, size, status, fileType, startDate, endDate, keyword));
     }
 
     /**
@@ -200,6 +221,19 @@ public class RagController {
     }
 
     /**
+     * 文档内容预览(管理页"预览"弹窗): 按格式返回 native / markdown / text 三种模式。
+     * PDF 走浏览器原生查看器; Office 文档复用解析层转 Markdown; txt/md 直接回吐原文。
+     */
+    @Operation(summary = "预览文档内容", description = "只读预览: pdf/docx/pptx/xls/xlsx→native(前端原文渲染), "
+            + "md→Markdown 原文, txt→纯文本")
+    @GetMapping("/documents/{id}/preview")
+    public R<RagDocPreviewVO> preview(
+            @Parameter(description = "文档id", required = true, example = "1")
+            @PathVariable("id") Long id) {
+        return R.ok(previewService.preview(id));
+    }
+
+    /**
      * 下载文档原文(管理页"查看原文"用): 走后端鉴权流式回吐, 不暴露对象存储地址
      */
     @Operation(summary = "下载文档原文", description = "按文档记录的存储方式(local/minio)读取原文并回吐; "
@@ -209,12 +243,21 @@ public class RagController {
             @Parameter(description = "文档id", required = true, example = "1")
             @PathVariable("id") Long id) {
         RagFileVO file = ragService.downloadDocument(id);
-        // RFC 5987 编码文件名(中文/空格安全); PDF 标记二进制类型, 文本类按 UTF-8 文本
+        // RFC 5987 编码文件名(中文/空格安全); 按文档类型回吐正确 MIME(二进制 Office 文档不再当纯文本)
         String encodedName = URLEncoder.encode(file.getFileName(), StandardCharsets.UTF_8)
                 .replace("+", "%20");
-        MediaType mediaType = "pdf".equalsIgnoreCase(file.getFileType())
-                ? MediaType.APPLICATION_PDF
-                : MediaType.parseMediaType("text/plain;charset=UTF-8");
+        String type = file.getFileType() == null ? "" : file.getFileType().toLowerCase(java.util.Locale.ROOT);
+        MediaType mediaType = switch (type) {
+            case "pdf" -> MediaType.APPLICATION_PDF;
+            case "docx" -> MediaType.parseMediaType(
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+            case "xls", "xlsx" -> MediaType.parseMediaType(
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+            case "pptx" -> MediaType.parseMediaType(
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation");
+            case "txt", "md" -> MediaType.parseMediaType("text/plain;charset=UTF-8");
+            default -> MediaType.APPLICATION_OCTET_STREAM;
+        };
         return ResponseEntity.ok()
                 .contentType(mediaType)
                 .header(HttpHeaders.CONTENT_DISPOSITION,

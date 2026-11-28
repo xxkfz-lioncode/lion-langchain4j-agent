@@ -14,6 +14,12 @@ public class RagSourceVO {
     /** 来源文档名 */
     private String fileName;
 
+    /** 片段元素类型(text/paragraph/table/image 等; image = 图片描述片段, 前端展示「图片」徽标) */
+    private String elementType;
+
+    /** 图片描述片段所属 rag_image 主键(image 类型有值, 可据此取图片缩略图) */
+    private Long imageId;
+
     /** PDF 页码(1 起, 引用定位"第 N 页"用; txt/md 等文本类无页码为 null) */
     private Integer page;
 

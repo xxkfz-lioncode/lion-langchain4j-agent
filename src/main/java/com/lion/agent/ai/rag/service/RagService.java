@@ -1,13 +1,7 @@
 package com.lion.agent.ai.rag.service;
 
+import com.lion.agent.ai.rag.pojo.vo.*;
 import com.lion.agent.ai.rag.splitter.SplitterConfig;
-import com.lion.agent.ai.rag.pojo.vo.RagAnswerVO;
-import com.lion.agent.ai.rag.pojo.vo.RagDocumentVO;
-import com.lion.agent.ai.rag.pojo.vo.RagFileVO;
-import com.lion.agent.ai.rag.pojo.vo.RagImagePageVO;
-import com.lion.agent.ai.rag.pojo.vo.RagParseProgressVO;
-import com.lion.agent.ai.rag.pojo.vo.RagSegmentPageVO;
-import com.lion.agent.ai.rag.pojo.vo.RagSplitterVO;
 
 import java.util.List;
 
@@ -58,9 +52,18 @@ public interface RagService {
     List<RagSplitterVO> listSplitters();
 
     /**
-     * 文档列表(按编号倒序, 供前端文件列表展示)
+     * 文档列表: 服务端分页 + 筛选(文件名关键字/状态/格式/上传时间范围), 按编号升序。
+     *
+     * @param page     页码, 从 1 起
+     * @param size     每页条数, 1~100
+     * @param status   状态筛选(0待解析/1已解析/2解析中/3失败), null 不筛
+     * @param fileType 格式筛选(pdf/docx/pptx/xlsx/xls/md/txt), 空 不筛
+     * @param startDate 上传时间起(yyyy-MM-dd, 含当日), 空 不筛
+     * @param endDate   上传时间止(yyyy-MM-dd, 含当日), 空 不筛
+     * @param keyword  文件名关键字, 空 不筛
      */
-    List<RagDocumentVO> listDocuments();
+    RagDocumentPageVO listDocuments(long page, long size, Integer status, String fileType,
+                                    String startDate, String endDate, String keyword);
 
     /**
      * 文档片段明细(片段抽屉): 从 rag_segment 表按 seq 升序物理分页,

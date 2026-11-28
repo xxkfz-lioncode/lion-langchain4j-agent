@@ -34,7 +34,8 @@ export const parseRagDocument = (id, options = {}) => {
 export const getRagSplitters = () => request.get('/api/rag/splitters')
 
 /** 知识库文档列表(按上传时间倒序): [{ id, fileName, ..., status(0待解析/1已解析/2解析中/3失败), progress, errorMsg, retryCount, parseTime, ... }] */
-export const getRagDocuments = () => request.get('/api/rag/documents')
+/** 文档列表: 服务端分页 + 筛选 { page, size, keyword, status, fileType, startDate, endDate } */
+export const getRagDocuments = (params) => request.get('/api/rag/documents', { params })
 
 /** 删除单个文档(同时删除该文件全部向量) */
 export const deleteRagDocument = (id) => request.delete(`/api/rag/documents/${id}`)
@@ -53,6 +54,13 @@ export const getRagSegments = (id, params = {}) =>
  */
 export const downloadRagDocument = (id) =>
   request.get(`/api/rag/documents/${id}/download`, { responseType: 'blob' })
+
+/**
+ * 文档内容预览(只读): 返回 { fileName, fileType, mode, content, truncated, imageCount }
+ * mode: native(pdf/docx/pptx/xls/xlsx → 前端再取 blob 原文渲染)
+ *       markdown(md → marked 渲染) / text(txt → 等宽原文)
+ */
+export const getRagPreview = (id) => request.get(`/api/rag/documents/${id}/preview`)
 
 /**
  * 文档图片列表(图片资源页): rag_image 表物理分页

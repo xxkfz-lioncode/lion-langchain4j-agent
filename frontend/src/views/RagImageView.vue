@@ -18,8 +18,9 @@
       </div>
 
       <div class="page-hint">
-        解析 PDF 时提取的内嵌图片，已存储于文件/对象存储并在此留底。
-        图片描述（VLM 看图说话）暂未启用，当前 <b>不参与向量检索</b>，后续填充描述即可复用本页数据。
+        解析 PDF/PPT 时提取的内嵌图片，已存储于文件/对象存储并在此留底。
+        图片描述由视觉大模型（VLM 看图说话）在解析后自动生成，生成后作为文本片段<b>参与知识问答检索</b>；
+        「待生成」的图片暂不参与检索，重新解析可重试。
       </div>
 
       <el-table :data="records" v-loading="loading" stripe style="width: 100%" row-key="id">

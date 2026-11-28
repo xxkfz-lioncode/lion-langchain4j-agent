@@ -66,6 +66,8 @@ public class RagParseWorker {
     private final ElementParserRouter elementParserRouter;
     /** 结构感知分块器: 元素流 → 片段(章节路径/表格原子/段落聚合) */
     private final StructureChunker structureChunker;
+    /** 图片看图说话: 解析收尾后生成图片描述并入检索链路(可配置关闭) */
+    private final RagImageCaptioner imageCaptioner;
     /** 全部存储实现(按 type() 索引), 解析时按记录的 storage_type 路由读取 */
     private final Map<String, FileStorage> storages;
     private final FileStorage activeStorage;
@@ -74,6 +76,7 @@ public class RagParseWorker {
                           EmbeddingStore<TextSegment> embeddingStore,
                           ElementParserRouter elementParserRouter,
                           StructureChunker structureChunker,
+                          RagImageCaptioner imageCaptioner,
                           RagDocumentMapper ragDocumentMapper,
                           RagSegmentMapper ragSegmentMapper,
                           RagImageMapper ragImageMapper,
@@ -83,6 +86,7 @@ public class RagParseWorker {
         this.embeddingStore = embeddingStore;
         this.elementParserRouter = elementParserRouter;
         this.structureChunker = structureChunker;
+        this.imageCaptioner = imageCaptioner;
         this.ragDocumentMapper = ragDocumentMapper;
         this.ragSegmentMapper = ragSegmentMapper;
         this.ragImageMapper = ragImageMapper;
@@ -158,6 +162,9 @@ public class RagParseWorker {
             // 4. 成功收尾: 片段同步落 rag_segment(BM25 关键词路数据源) + 图片落 rag_image 留底
             saveSegments(entity, segments);
             saveImages(entity, elements);
+            // 5. VLM 看图说话(lion.rag.vlm.enabled, 默认开): 图片描述回写 caption 并入检索链路;
+            //    逐图内部兜底, 失败只影响图片检索能力, 不影响解析状态
+            imageCaptioner.generateForDocument(entity);
             ragDocumentMapper.update(null, new LambdaUpdateWrapper<RagDocumentEntity>()
                     .eq(RagDocumentEntity::getId, docId)
                     .set(RagDocumentEntity::getStatus, 1)

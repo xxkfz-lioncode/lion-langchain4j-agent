@@ -100,7 +100,7 @@ CREATE TABLE IF NOT EXISTS `rag_document` (
     `id`            BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键(同时作为向量片段 docId 元数据)',
     `file_name`     VARCHAR(255) NOT NULL COMMENT '文件名(带扩展名)',
     `file_size`     BIGINT       NOT NULL DEFAULT 0 COMMENT '文件大小(字节)',
-    `file_type`     VARCHAR(16)  NOT NULL DEFAULT '' COMMENT '文件类型(扩展名小写, 如 pdf/txt/md)',
+    `file_type`     VARCHAR(16)  NOT NULL DEFAULT '' COMMENT '文件类型(扩展名小写, 如 pdf/txt/md/docx/xlsx/pptx)',
     -- 切分参数: 上传时为空(尚未选定), 解析时由用户所选方案写入; 不给默认值, 避免待解析文档显示"假参数"
     `splitter_type` VARCHAR(32)  DEFAULT NULL COMMENT '切分方式: recursive/paragraph/sentence/line/word/character/regex; NULL=未解析时未指定',
     `segment_size`  INT          DEFAULT NULL COMMENT '切分块大小(字符), NULL=未指定',

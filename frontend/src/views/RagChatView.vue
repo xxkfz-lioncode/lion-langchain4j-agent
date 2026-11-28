@@ -57,6 +57,8 @@
                     <div class="source-head">
                       <span class="source-idx">{{ si + 1 }}</span>
                       <span class="source-name" :title="s.fileName">{{ s.fileName || '未知文档' }}</span>
+                      <span v-if="s.elementType === 'image'" class="source-image"
+                            title="来源为图片描述(VLM 看图说话生成)">图片</span>
                       <span v-if="s.page != null" class="source-page">第 {{ s.page }} 页</span>
                       <span
                         v-if="s.score != null"
@@ -494,6 +496,15 @@ onMounted(() => {
   font-size: 11px;
   color: #67c23a;
   background: #f0f9eb;
+  padding: 1px 7px;
+  border-radius: 8px;
+}
+
+.source-image {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: #e97132;
+  background: #fdf1e7;
   padding: 1px 7px;
   border-radius: 8px;
 }

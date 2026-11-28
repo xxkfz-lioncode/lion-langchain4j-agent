@@ -39,8 +39,11 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
@@ -95,6 +98,8 @@ public class RagServiceImpl implements RagService {
     public static final String META_ROW_END = "rowEnd";
     /** 向量片段元数据: 整张表的数据行总数(用于展示"第 1~40 行 / 共 1000 行") */
     public static final String META_ROW_TOTAL = "rowTotal";
+    /** 向量片段元数据: 图片描述片段所属 rag_image 主键(引用展示缩略图/跳转图片资源页用) */
+    public static final String META_IMAGE_ID = "imageId";
 
     private final ChatModel chatModel;
     /** 切分器工厂: 按请求参数(方式/块大小/重叠/正则)构建切分器, 支持前端自定义切分 */
@@ -166,6 +171,9 @@ public class RagServiceImpl implements RagService {
             throw new BusinessException("文件内容为空");
         }
         String type = RagUtils.typeOf(fileName);
+        if ("unsupported".equals(type)) {
+            throw new BusinessException("暂不支持 .doc / .ppt 老版二进制格式, 请另存为 .docx / .pptx 后上传");
+        }
 
         // 1. 落 rag_document 元数据: 状态=待解析(0), 片段数 0, 切分方式留空(解析时才指定)
         RagDocumentEntity entity = new RagDocumentEntity();
@@ -272,14 +280,56 @@ public class RagServiceImpl implements RagService {
     }
 
     @Override
-    public List<RagDocumentVO> listDocuments() {
-        List<RagDocumentEntity> entities = ragDocumentMapper.selectList(
-                new LambdaQueryWrapper<RagDocumentEntity>().orderByAsc(RagDocumentEntity::getId));
-        List<RagDocumentVO> result = new ArrayList<>(entities.size());
-        for (RagDocumentEntity e : entities) {
-            result.add(toVO(e));
+    public RagDocumentPageVO listDocuments(long page, long size, Integer status, String fileType,
+                                           String startDate, String endDate, String keyword) {
+        long safePage = Math.max(page, 1);
+        long safeSize = Math.min(Math.max(size, 1), 100);
+        // 参数规整: 空串/空白统一为 null(不筛选), 避免 like 条件拿到空值
+        String kw = keyword == null || keyword.isBlank() ? null : keyword.trim();
+        String ft = fileType == null || fileType.isBlank()
+                ? null : fileType.trim().toLowerCase(Locale.ROOT);
+
+        LambdaQueryWrapper<RagDocumentEntity> wrapper = new LambdaQueryWrapper<RagDocumentEntity>()
+                .like(kw != null, RagDocumentEntity::getFileName, kw)
+                .eq(status != null, RagDocumentEntity::getStatus, status)
+                .eq(ft != null, RagDocumentEntity::getFileType, ft)
+                .orderByAsc(RagDocumentEntity::getId);
+        // 时间范围: 日期串 yyyy-MM-dd → [起日 00:00, 止日次日 00:00), 止日含当日
+        LocalDate start = parseDate(startDate, "startDate");
+        LocalDate end = parseDate(endDate, "endDate");
+        if (start != null) {
+            wrapper.ge(RagDocumentEntity::getCreateTime, start.atStartOfDay());
         }
-        return result;
+        if (end != null) {
+            wrapper.lt(RagDocumentEntity::getCreateTime, end.plusDays(1).atStartOfDay());
+        }
+
+        Page<RagDocumentEntity> result = ragDocumentMapper.selectPage(Page.of(safePage, safeSize), wrapper);
+        List<RagDocumentVO> records = new ArrayList<>(result.getRecords().size());
+        for (RagDocumentEntity e : result.getRecords()) {
+            records.add(toVO(e));
+        }
+
+        RagDocumentPageVO vo = new RagDocumentPageVO();
+        vo.setRecords(records);
+        vo.setTotal(result.getTotal());
+        vo.setPage(result.getCurrent());
+        vo.setSize(result.getSize());
+        // 顶栏「片段 N」是全库统计(不随筛选变化): rag_segment 一片一行, count 即总片段数
+        vo.setSegmentTotal(ragSegmentMapper.selectCount(null));
+        return vo;
+    }
+
+    /** 日期串解析(yyyy-MM-dd), 空/空白返回 null, 格式错误明确报错 */
+    private LocalDate parseDate(String value, String field) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return LocalDate.parse(value.trim());
+        } catch (DateTimeParseException e) {
+            throw new BusinessException(field + " 日期格式应为 yyyy-MM-dd");
+        }
     }
 
     @Override
@@ -549,6 +599,9 @@ public class RagServiceImpl implements RagService {
         String docId = meta.getString(META_DOC_ID);
         vo.setDocId(docId == null || docId.isBlank() ? null : Long.valueOf(docId));
         vo.setFileName(meta.getString(META_FILE_NAME));
+        vo.setElementType(meta.getString(META_ELEMENT_TYPE));
+        String imageId = meta.getString(META_IMAGE_ID);
+        vo.setImageId(imageId == null || imageId.isBlank() ? null : Long.valueOf(imageId));
         String page = meta.getString(META_PAGE);
         vo.setPage(page == null || page.isBlank() ? null : Integer.valueOf(page));
         vo.setScore((int) Math.round(result.relevance() * 100));

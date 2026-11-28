@@ -8,6 +8,13 @@ import org.apache.pdfbox.pdmodel.font.PDFont;
 import org.apache.pdfbox.pdmodel.font.PDType0Font;
 import org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory;
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
+import org.apache.poi.sl.usermodel.PictureData;
+import org.apache.poi.xslf.usermodel.XMLSlideShow;
+import org.apache.poi.xslf.usermodel.XSLFPictureData;
+import org.apache.poi.xslf.usermodel.XSLFSlide;
+import org.apache.poi.xslf.usermodel.XSLFTable;
+import org.apache.poi.xslf.usermodel.XSLFTableRow;
+import org.apache.poi.xslf.usermodel.XSLFTextBox;
 import org.apache.poi.xssf.usermodel.XSSFRow;
 import org.apache.poi.xssf.usermodel.XSSFSheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
@@ -18,9 +25,11 @@ import org.apache.poi.xwpf.usermodel.XWPFTableRow;
 
 import java.awt.BasicStroke;
 import java.awt.Color;
+import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.GradientPaint;
 import java.awt.Graphics2D;
+import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
@@ -34,7 +43,7 @@ import java.util.List;
 import java.util.Random;
 
 /**
- * RAG 解析测试样例生成器: 在 docs/rag 下生成 docx/xlsx/pdf 三个二进制样例文件
+ * RAG 解析测试样例生成器: 在 docs/rag 下生成 docx/xlsx/pdf/pptx 二进制样例文件
  * (md/txt 是纯文本直接维护)。内容与 md 样例同一主题(部署手册), 便于解析后横向对比。
  * <p>
  * PDF 专门覆盖三类元素: 中文正文 / 线框表格(tabula 可识别) / 内嵌图片(PDFBox 可提取)。
@@ -58,6 +67,9 @@ public class RagSampleGenerator {
         }
         if (only == null || only.equals("pdf")) {
             genPdf();
+        }
+        if (only == null || only.equals("pptx")) {
+            genPptx();
         }
         System.out.println("生成完成: " + OUT.toAbsolutePath());
     }
@@ -193,6 +205,95 @@ public class RagSampleGenerator {
         for (int c = 0; c < rows.get(0).size(); c++) {
             sheet.setColumnWidth(c, 14 * 256);
         }
+    }
+
+    // ==================== PowerPoint(.pptx): 幻灯片三件套样例 ====================
+
+    /**
+     * PPT 样例: 3 张幻灯片, 覆盖解析器三类产出 ——
+     * 标题占位符+要点(标题→TITLE/文本框→段落) / 表格(→Markdown 整表) / 图片(→FileStorage+rag_image 留底)。
+     */
+    static void genPptx() throws Exception {
+        try (XMLSlideShow ppt = new XMLSlideShow()) {
+            ppt.setPageSize(new Dimension(960, 540));
+
+            // ---- 幻灯片1: 标题占位 + 要点 ----
+            XSLFSlide s1 = ppt.createSlide();
+            addText(s1, 50, 40, 860, 80, "系统部署方案概述", 28, true, true);
+            addText(s1, 60, 150, 840, 300,
+                    "· 双机房容灾架构, RTO < 15 分钟, RPO < 1 分钟\n"
+                    + "· 核心服务 Kubernetes 容器化部署, 支持灰度发布\n"
+                    + "· 数据库主从热备: 每日全量备份 + 实时增量同步\n"
+                    + "· 全链路监控: Prometheus + Grafana, 告警接入企业微信", 16, false, false);
+
+            // ---- 幻灯片2: 标题 + 表格 ----
+            XSLFSlide s2 = ppt.createSlide();
+            addText(s2, 50, 40, 860, 80, "环境资源规划", 28, true, true);
+            XSLFTable table = s2.createTable();
+            table.setAnchor(new Rectangle(60, 150, 720, 220));
+            String[][] data = {
+                    {"环境", "节点数", "规格", "用途"},
+                    {"开发", "3", "4C8G", "功能联调"},
+                    {"测试", "5", "8C16G", "压测与回归"},
+                    {"生产", "12", "16C32G", "线上集群(双机房)"}
+            };
+            for (String[] row : data) {
+                XSLFTableRow tr = table.addRow();
+                for (String cell : row) {
+                    tr.addCell().setText(cell);
+                }
+            }
+
+            // ---- 幻灯片3: 标题 + 图片 ----
+            XSLFSlide s3 = ppt.createSlide();
+            addText(s3, 50, 40, 860, 80, "网络拓扑示意", 28, true, true);
+            BufferedImage img = new BufferedImage(480, 300, BufferedImage.TYPE_INT_RGB);
+            Graphics2D g = img.createGraphics();
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g.setColor(new Color(245, 248, 252));
+            g.fillRect(0, 0, 480, 300);
+            g.setColor(new Color(45, 109, 223));
+            g.fillRect(200, 20, 110, 40);
+            g.setColor(new Color(29, 138, 78));
+            g.fillRect(60, 200, 110, 40);
+            g.fillRect(340, 200, 110, 40);
+            g.setColor(Color.WHITE);
+            g.setFont(new Font("SansSerif", Font.PLAIN, 12));
+            g.drawString("Core Switch", 210, 45);
+            g.drawString("App A", 80, 225);
+            g.drawString("App B", 360, 225);
+            g.setStroke(new BasicStroke(2f));
+            g.setColor(new Color(120, 120, 120));
+            g.drawLine(240, 60, 110, 200);
+            g.drawLine(240, 60, 380, 200);
+            g.dispose();
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            javax.imageio.ImageIO.write(img, "png", bos);
+            XSLFPictureData pd = ppt.addPicture(bos.toByteArray(), PictureData.PictureType.PNG);
+            var pic = s3.createPicture(pd);
+            pic.setAnchor(new Rectangle(240, 130, 480, 300));
+
+            try (var fos = Files.newOutputStream(OUT.resolve("RAG测试_PPT演示.pptx"))) {
+                ppt.write(fos);
+            }
+        }
+        System.out.println("pptx 完成: 3 张幻灯片(标题要点/表格/图片)");
+    }
+
+    /** 幻灯片文本框辅助: 位置 + 文本 + 字号; title=true 时设为标题占位符(解析器据此产出 TITLE 元素) */
+    private static XSLFTextBox addText(XSLFSlide slide, int x, int y, int w, int h,
+                                       String text, double fontSize, boolean bold, boolean title) {
+        XSLFTextBox box = slide.createTextBox();
+        box.setAnchor(new Rectangle(x, y, w, h));
+        box.setText(text);
+        if (title) {
+            box.setPlaceholder(org.apache.poi.sl.usermodel.Placeholder.TITLE);
+        }
+        box.getTextParagraphs().forEach(p -> p.getTextRuns().forEach(r -> {
+            r.setFontSize(fontSize);
+            r.setBold(bold);
+        }));
+        return box;
     }
 
     // ==================== PDF(正文 + 线框表格 + 内嵌图片) ====================
