@@ -11,6 +11,8 @@ import com.lion.agent.pojo.dto.UserVO;
 import com.lion.agent.pojo.entity.User;
 import com.lion.agent.mapper.UserMapper;
 import com.lion.agent.service.UserService;
+import com.lion.agent.common.converter.UserConverter;
+import lombok.RequiredArgsConstructor;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -21,16 +23,14 @@ import java.util.stream.Collectors;
 /**
  * 用户服务实现(基于 MyBatis-Plus)
  */
+@RequiredArgsConstructor
 @Service
 public class UserServiceImpl implements UserService {
 
     private final UserMapper userMapper;
     private final PasswordEncoder passwordEncoder;
-
-    public UserServiceImpl(UserMapper userMapper, PasswordEncoder passwordEncoder) {
-        this.userMapper = userMapper;
-        this.passwordEncoder = passwordEncoder;
-    }
+    /** Entity → VO 统一转换(MapStruct, 取代手工 setter 拷贝) */
+    private final UserConverter userConverter;
 
     @Override
     public User getByUsername(String username) {
@@ -64,7 +64,7 @@ public class UserServiceImpl implements UserService {
         }
         wrapper.orderByDesc(User::getCreateTime);
         Page<User> page = userMapper.selectPage(new Page<>(pageNum, pageSize), wrapper);
-        List<UserVO> records = page.getRecords().stream().map(this::toVO).collect(Collectors.toList());
+        List<UserVO> records = page.getRecords().stream().map(userConverter::toVO).collect(Collectors.toList());
         return PageResult.of(page.getTotal(), records);
     }
 
@@ -133,15 +133,4 @@ public class UserServiceImpl implements UserService {
         userMapper.updateById(user);
     }
 
-    private UserVO toVO(User user) {
-        UserVO vo = new UserVO();
-        vo.setId(user.getId());
-        vo.setUsername(user.getUsername());
-        vo.setNickname(user.getNickname());
-        vo.setAvatar(user.getAvatar());
-        vo.setStatus(user.getStatus());
-        vo.setCreateTime(user.getCreateTime());
-        vo.setUpdateTime(user.getUpdateTime());
-        return vo;
-    }
 }

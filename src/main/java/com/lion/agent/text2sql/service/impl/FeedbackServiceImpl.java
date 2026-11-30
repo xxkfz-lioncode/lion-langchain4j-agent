@@ -12,6 +12,8 @@ import com.lion.agent.text2sql.mapper.DataQueryLogMapper;
 import com.lion.agent.text2sql.pojo.dto.FeedbackRequest;
 import com.lion.agent.text2sql.pojo.vo.BadCaseVO;
 import com.lion.agent.text2sql.service.FeedbackService;
+import com.lion.agent.common.converter.FeedbackConverter;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -33,20 +35,15 @@ import java.util.List;
  * </pre>
  */
 @Slf4j
+@RequiredArgsConstructor
 @Service
 public class FeedbackServiceImpl implements FeedbackService {
 
     private final DataQueryFeedbackMapper feedbackMapper;
     private final DataQueryLogMapper queryLogMapper;
     private final DataFewshotMapper fewshotMapper;
-
-    public FeedbackServiceImpl(DataQueryFeedbackMapper feedbackMapper,
-                               DataQueryLogMapper queryLogMapper,
-                               DataFewshotMapper fewshotMapper) {
-        this.feedbackMapper = feedbackMapper;
-        this.queryLogMapper = queryLogMapper;
-        this.fewshotMapper = fewshotMapper;
-    }
+    /** Entity → VO 统一转换(MapStruct, 取代手工 setter 拷贝) */
+    private final FeedbackConverter feedbackConverter;
 
     @Override
     public void submit(FeedbackRequest request, Long userId) {
@@ -84,15 +81,7 @@ public class FeedbackServiceImpl implements FeedbackService {
 
         List<BadCaseVO> records = new ArrayList<>();
         for (DataQueryFeedbackEntity f : p.getRecords()) {
-            BadCaseVO vo = new BadCaseVO();
-            vo.setId(f.getId());
-            vo.setBizId(f.getBizId());
-            vo.setUserId(f.getUserId());
-            vo.setRating(f.getRating());
-            vo.setCorrectSql(f.getCorrectSql());
-            vo.setComment(f.getComment());
-            vo.setHandleStatus(f.getHandleStatus());
-            vo.setCreateTime(f.getCreateTime());
+            BadCaseVO vo = feedbackConverter.toVO(f);
 
             DataQueryLogEntity logEntity = queryLogMapper.selectOne(
                     new LambdaQueryWrapper<DataQueryLogEntity>()

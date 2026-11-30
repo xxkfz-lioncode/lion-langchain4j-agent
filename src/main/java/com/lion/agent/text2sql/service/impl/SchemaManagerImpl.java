@@ -9,6 +9,8 @@ import com.lion.agent.text2sql.mapper.DataSchemaTableMapper;
 import com.lion.agent.text2sql.pojo.vo.SchemaColumnVO;
 import com.lion.agent.text2sql.pojo.vo.SchemaTableVO;
 import com.lion.agent.text2sql.service.SchemaManager;
+import com.lion.agent.common.converter.SchemaConverter;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -32,6 +34,7 @@ import java.util.Map;
  * (可选) LLM 字段增强。骨架阶段先保证"扫得到、查得到、digest 拼得出"。
  */
 @Slf4j
+@RequiredArgsConstructor
 @Service
 public class SchemaManagerImpl implements SchemaManager {
 
@@ -43,16 +46,8 @@ public class SchemaManagerImpl implements SchemaManager {
     private final DataSchemaTableMapper tableMapper;
     private final DataSchemaColumnMapper columnMapper;
     private final Text2SqlProperties props;
-
-    public SchemaManagerImpl(JdbcTemplate jdbcTemplate,
-                             DataSchemaTableMapper tableMapper,
-                             DataSchemaColumnMapper columnMapper,
-                             Text2SqlProperties props) {
-        this.jdbcTemplate = jdbcTemplate;
-        this.tableMapper = tableMapper;
-        this.columnMapper = columnMapper;
-        this.props = props;
-    }
+    /** Entity → VO 统一转换(MapStruct, 取代手工 setter 拷贝) */
+    private final SchemaConverter schemaConverter;
 
     /**
      * 启动时: 元数据为空则全量刷新(不阻塞启动, 失败仅告警)。
@@ -220,15 +215,9 @@ public class SchemaManagerImpl implements SchemaManager {
                     .or().like(DataSchemaTableEntity::getTableComment, keyword));
         }
         List<DataSchemaTableEntity> list = tableMapper.selectList(wrapper);
-        List<SchemaTableVO> result = new ArrayList<>();
+        List<SchemaTableVO> result = new ArrayList<>(list.size());
         for (DataSchemaTableEntity e : list) {
-            SchemaTableVO vo = new SchemaTableVO();
-            vo.setId(e.getId());
-            vo.setTableName(e.getTableName());
-            vo.setTableComment(e.getTableComment());
-            vo.setRowCount(e.getRowCount());
-            vo.setQueryable(e.getIsQueryable() != null && e.getIsQueryable() == 1);
-            result.add(vo);
+            result.add(schemaConverter.toVO(e));
         }
         return result;
     }
@@ -239,20 +228,9 @@ public class SchemaManagerImpl implements SchemaManager {
                 new LambdaQueryWrapper<DataSchemaColumnEntity>()
                         .eq(DataSchemaColumnEntity::getTableName, tableName)
                         .orderByAsc(DataSchemaColumnEntity::getId));
-        List<SchemaColumnVO> result = new ArrayList<>();
+        List<SchemaColumnVO> result = new ArrayList<>(list.size());
         for (DataSchemaColumnEntity e : list) {
-            SchemaColumnVO vo = new SchemaColumnVO();
-            vo.setId(e.getId());
-            vo.setTableName(e.getTableName());
-            vo.setColumnName(e.getColumnName());
-            vo.setDataType(e.getDataType());
-            vo.setColumnComment(e.getColumnComment());
-            vo.setLlmDescription(e.getLlmDescription());
-            vo.setValueDomain(e.getValueDomain());
-            vo.setSampleValues(e.getSampleValues());
-            vo.setColumnKey(e.getColumnKey());
-            vo.setSensitive(e.getIsSensitive() != null && e.getIsSensitive() == 1);
-            result.add(vo);
+            result.add(schemaConverter.toVO(e));
         }
         return result;
     }

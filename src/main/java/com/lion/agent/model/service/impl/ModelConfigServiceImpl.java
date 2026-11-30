@@ -8,6 +8,7 @@ import com.lion.agent.model.dto.ModelConfigDTO;
 import com.lion.agent.model.dto.ModelSiteUpdateDTO;
 import com.lion.agent.model.entity.ModelConfigEntity;
 import com.lion.agent.model.mapper.ModelConfigMapper;
+import com.lion.agent.common.converter.ModelConfigConverter;
 import com.lion.agent.model.service.ModelConfigService;
 import com.lion.agent.model.vo.ModelConfigVO;
 import dev.langchain4j.model.openai.OpenAiChatModel;
@@ -42,6 +43,8 @@ public class ModelConfigServiceImpl implements ModelConfigService {
     private final ModelConfigMapper mapper;
     private final ModelKeyCipher cipher;
     private final ModelRegistry registry;
+    /** Entity → VO 统一转换(MapStruct, key 脱敏收敛在转换层) */
+    private final ModelConfigConverter modelConfigConverter;
 
     @Override
     public List<ModelConfigVO> list(String purpose) {
@@ -49,7 +52,7 @@ public class ModelConfigServiceImpl implements ModelConfigService {
                 .eq(StringUtils.hasText(purpose), ModelConfigEntity::getPurpose, purpose)
                 .orderByDesc(ModelConfigEntity::getIsDefault)
                 .orderByDesc(ModelConfigEntity::getId);
-        return mapper.selectList(qw).stream().map(this::toVo).toList();
+        return mapper.selectList(qw).stream().map(modelConfigConverter::toVO).toList();
     }
 
     @Override
@@ -280,37 +283,6 @@ public class ModelConfigServiceImpl implements ModelConfigService {
         e.setTemperature(dto.getTemperature());
         e.setTimeoutMs(dto.getTimeoutMs());
         e.setRemark(dto.getRemark());
-    }
-
-    /** entity → VO: key 只出脱敏形态 */
-    private ModelConfigVO toVo(ModelConfigEntity e) {
-        ModelConfigVO vo = new ModelConfigVO();
-        vo.setId(e.getId());
-        vo.setName(e.getName());
-        vo.setProvider(e.getProvider());
-        vo.setBaseUrl(e.getBaseUrl());
-        vo.setApiKeyMasked(ModelConfigVO.mask(safeDecrypt(e.getApiKeyCipher())));
-        vo.setModelName(e.getModelName());
-        vo.setPurpose(e.getPurpose());
-        vo.setTemperature(e.getTemperature());
-        vo.setTimeoutMs(e.getTimeoutMs());
-        vo.setEnabled(e.getEnabled());
-        vo.setIsDefault(e.getIsDefault());
-        vo.setStatus(e.getStatus());
-        vo.setRemark(e.getRemark());
-        vo.setCreateTime(e.getCreateTime());
-        vo.setUpdateTime(e.getUpdateTime());
-        return vo;
-    }
-
-    /** 密文解密失败(如更换了加密密钥)不阻断列表, 给占位符 */
-    private String safeDecrypt(String cipherText) {
-        try {
-            return cipher.decrypt(cipherText);
-        } catch (Exception e) {
-            log.warn("模型密钥解密失败(可能更换了加密密钥): {}", e.getMessage());
-            return "";
-        }
     }
 
     /** 连通性测试专用: 临时模型实例, 不进缓存不落库; 15s 超时 + 不重试快速给结论 */

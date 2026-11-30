@@ -10,10 +10,12 @@ import com.lion.agent.ai.rag.pojo.entity.RagCollectionEntity;
 import com.lion.agent.ai.rag.pojo.entity.RagDocumentEntity;
 import com.lion.agent.ai.rag.pojo.vo.RagCollectionStatsVO;
 import com.lion.agent.ai.rag.pojo.vo.RagCollectionVO;
+import com.lion.agent.ai.rag.converter.RagCollectionConverter;
 import com.lion.agent.ai.rag.service.RagCollectionService;
 import com.lion.agent.common.exception.BusinessException;
 import com.lion.agent.pojo.entity.User;
 import com.lion.agent.service.UserService;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
@@ -29,20 +31,15 @@ import java.util.Map;
  * 每库一次 count 的开销可忽略。删除库仅改文档归属字段, 向量/片段零改动。
  */
 @Slf4j
+@RequiredArgsConstructor
 @Service
 public class RagCollectionServiceImpl implements RagCollectionService {
 
     private final RagCollectionMapper collectionMapper;
     private final RagDocumentMapper documentMapper;
     private final UserService userService;
-
-    public RagCollectionServiceImpl(RagCollectionMapper collectionMapper,
-                                    RagDocumentMapper documentMapper,
-                                    UserService userService) {
-        this.collectionMapper = collectionMapper;
-        this.documentMapper = documentMapper;
-        this.userService = userService;
-    }
+    /** Entity → VO 统一转换(MapStruct, 取代手工 setter 拷贝) */
+    private final RagCollectionConverter collectionConverter;
 
     /**
      * 当前操作人显示名(与 RagServiceImpl.currentOperator 同语义): Sa-Token 登录态 → 昵称;
@@ -72,7 +69,7 @@ public class RagCollectionServiceImpl implements RagCollectionService {
 
         List<RagCollectionVO> result = new ArrayList<>(list.size());
         for (RagCollectionEntity e : list) {
-            RagCollectionVO vo = toVO(e);
+            RagCollectionVO vo = collectionConverter.toVO(e);
             long[] arr = stat.getOrDefault(e.getId(), new long[2]);
             vo.setDocumentCount(arr[0]);
             vo.setSegmentCount(arr[1]);
@@ -126,7 +123,7 @@ public class RagCollectionServiceImpl implements RagCollectionService {
         e.setOwner(currentOperator());
         collectionMapper.insert(e);
         log.info("知识库[{}]已创建(id={})", name, e.getId());
-        return toVO(e);
+        return collectionConverter.toVO(e);
     }
 
     @Override
@@ -140,7 +137,7 @@ public class RagCollectionServiceImpl implements RagCollectionService {
         applyRequest(e, request, name);
         collectionMapper.updateById(e);
         log.info("知识库[{}]已更新(id={})", name, id);
-        return toVO(e);
+        return collectionConverter.toVO(e);
     }
 
     @Override
@@ -183,18 +180,4 @@ public class RagCollectionServiceImpl implements RagCollectionService {
                 ? null : request.getSplitterPattern().trim());
     }
 
-    private RagCollectionVO toVO(RagCollectionEntity e) {
-        RagCollectionVO vo = new RagCollectionVO();
-        vo.setId(e.getId());
-        vo.setName(e.getName());
-        vo.setDescription(e.getDescription());
-        vo.setSortOrder(e.getSortOrder());
-        vo.setSplitterType(e.getSplitterType());
-        vo.setSegmentSize(e.getSegmentSize());
-        vo.setOverlapSize(e.getOverlapSize());
-        vo.setSplitterPattern(e.getSplitterPattern());
-        vo.setOwner(e.getOwner());
-        vo.setCreateTime(e.getCreateTime());
-        return vo;
-    }
 }

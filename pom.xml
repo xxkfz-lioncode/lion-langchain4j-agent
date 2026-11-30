@@ -27,6 +27,7 @@
              采用配套的 beta 版本线(X.Y.0-betaZ, 与核心 X.Y.0 同日发布, 供生产使用),
              故此处取 1.20.0-beta30(与 langchain4j:1.20.0 配套) -->
         <langchain4j.version>1.20.0-beta30</langchain4j.version>
+        <mapstruct.version>1.6.3</mapstruct.version>
     </properties>
 
     <dependencies>
@@ -164,6 +165,13 @@
             <optional>true</optional>
         </dependency>
 
+        <!-- MapStruct: Entity/VO/DTO 编译期生成转换实现(取代手工 setter 拷贝) -->
+        <dependency>
+            <groupId>org.mapstruct</groupId>
+            <artifactId>mapstruct</artifactId>
+            <version>${mapstruct.version}</version>
+        </dependency>
+
         <!-- 在线接口文档: OpenAPI 3 + Swagger UI(支持在线调用; 2.8.x 官方兼容 Spring Boot 3.5) -->
         <dependency>
             <groupId>org.springdoc</groupId>
@@ -258,6 +266,31 @@
             </resource>
         </resources>
         <plugins>
+            <!-- 编译期注解处理器: 顺序重要 lombok 在前 + lombok-mapstruct-binding 桥接,
+                 保证 MapStruct 能看到 Lombok 生成的 getter/setter -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <annotationProcessorPaths>
+                        <path>
+                            <groupId>org.projectlombok</groupId>
+                            <artifactId>lombok</artifactId>
+                            <version>${lombok.version}</version>
+                        </path>
+                        <path>
+                            <groupId>org.projectlombok</groupId>
+                            <artifactId>lombok-mapstruct-binding</artifactId>
+                            <version>0.2.0</version>
+                        </path>
+                        <path>
+                            <groupId>org.mapstruct</groupId>
+                            <artifactId>mapstruct-processor</artifactId>
+                            <version>${mapstruct.version}</version>
+                        </path>
+                    </annotationProcessorPaths>
+                </configuration>
+            </plugin>
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>

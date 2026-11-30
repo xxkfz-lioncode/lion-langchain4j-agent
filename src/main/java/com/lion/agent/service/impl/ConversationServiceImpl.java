@@ -5,6 +5,8 @@ import com.lion.agent.pojo.vo.ConversationVO;
 import com.lion.agent.pojo.entity.ChatConversationEntity;
 import com.lion.agent.mapper.ChatConversationMapper;
 import com.lion.agent.service.ConversationService;
+import com.lion.agent.common.converter.ConversationConverter;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -13,6 +15,7 @@ import java.util.stream.Collectors;
 /**
  * 会话服务实现(基于 chat_conversation 表)
  */
+@RequiredArgsConstructor
 @Service
 public class ConversationServiceImpl implements ConversationService {
 
@@ -23,10 +26,8 @@ public class ConversationServiceImpl implements ConversationService {
     private static final int TITLE_MAX = 20;
 
     private final ChatConversationMapper conversationMapper;
-
-    public ConversationServiceImpl(ChatConversationMapper conversationMapper) {
-        this.conversationMapper = conversationMapper;
-    }
+    /** Entity → VO 统一转换(MapStruct, 取代手工 setter 拷贝) */
+    private final ConversationConverter conversationConverter;
 
     @Override
     public List<ConversationVO> list(Long userId) {
@@ -34,7 +35,7 @@ public class ConversationServiceImpl implements ConversationService {
                 new LambdaQueryWrapper<ChatConversationEntity>()
                         .eq(ChatConversationEntity::getUserId, userId)
                         .orderByDesc(ChatConversationEntity::getUpdateTime));
-        return rows.stream().map(this::toVO).collect(Collectors.toList());
+        return rows.stream().map(conversationConverter::toVO).collect(Collectors.toList());
     }
 
     @Override
@@ -44,7 +45,7 @@ public class ConversationServiceImpl implements ConversationService {
         entity.setTitle(DEFAULT_TITLE);
         conversationMapper.insert(entity);
         // 重新查询一次以拿到数据库自动生成的 create_time / update_time
-        return toVO(conversationMapper.selectById(entity.getId()));
+        return conversationConverter.toVO(conversationMapper.selectById(entity.getId()));
     }
 
     @Override
@@ -77,10 +78,4 @@ public class ConversationServiceImpl implements ConversationService {
         return trimmed.length() > TITLE_MAX ? trimmed.substring(0, TITLE_MAX) + "…" : trimmed;
     }
 
-    private ConversationVO toVO(ChatConversationEntity e) {
-        if (e == null) {
-            return null;
-        }
-        return new ConversationVO(e.getId(), e.getTitle(), e.getCreateTime(), e.getUpdateTime());
-    }
 }

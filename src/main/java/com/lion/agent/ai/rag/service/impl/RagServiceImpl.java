@@ -13,6 +13,8 @@ import com.lion.agent.ai.rag.pojo.entity.RagDocumentVersionEntity;
 import com.lion.agent.ai.rag.pojo.entity.RagImageEntity;
 import com.lion.agent.ai.rag.pojo.entity.RagCollectionEntity;
 import com.lion.agent.ai.rag.pojo.entity.RagSegmentEntity;
+import com.lion.agent.ai.rag.converter.RagDocumentConverter;
+import com.lion.agent.ai.rag.converter.RagImageConverter;
 import com.lion.agent.ai.rag.mapper.RagCollectionMapper;
 import com.lion.agent.ai.rag.mapper.RagDocumentMapper;
 import com.lion.agent.ai.rag.mapper.RagDocumentVersionMapper;
@@ -161,6 +163,10 @@ public class RagServiceImpl implements RagService {
     private final RagDocumentVersionMapper ragDocumentVersionMapper;
     /** JSON 序列化(导出 manifest.json / segments.json 用, Spring Boot 自动配置含 JavaTimeModule) */
     private final ObjectMapper objectMapper;
+    /** Entity → VO 统一转换(MapStruct, 取代手工 setter 拷贝) */
+    private final RagDocumentConverter documentConverter;
+    /** 图片 Entity → VO 转换(MapStruct) */
+    private final RagImageConverter imageConverter;
 
     public RagServiceImpl(ChatModel chatModel,
                           EmbeddingStore<TextSegment> embeddingStore,
@@ -177,6 +183,8 @@ public class RagServiceImpl implements RagService {
                           UserService userService,
                           RagDocumentVersionMapper ragDocumentVersionMapper,
                           ObjectMapper objectMapper,
+                          RagDocumentConverter documentConverter,
+                          RagImageConverter imageConverter,
                           @Value("${lion.rag.storage-type:local}") String activeStorageType) {
         this.chatModel = chatModel;
         this.embeddingStore = embeddingStore;
@@ -192,6 +200,8 @@ public class RagServiceImpl implements RagService {
         this.userService = userService;
         this.ragDocumentVersionMapper = ragDocumentVersionMapper;
         this.objectMapper = objectMapper;
+        this.documentConverter = documentConverter;
+        this.imageConverter = imageConverter;
         this.storages = storageImpls.stream()
                 .collect(Collectors.toMap(FileStorage::type, Function.identity()));
         FileStorage active = storages.get(activeStorageType);
@@ -327,7 +337,7 @@ public class RagServiceImpl implements RagService {
             log.info("文档[{}]覆盖更新: v{} 已归档, 当前 v{}, 旧版本未解析过, 保持待解析", fileName, oldVersion, newVersion);
         }
 
-        RagDocumentVO vo = toVO(ragDocumentMapper.selectById(docId));
+        RagDocumentVO vo = documentConverter.toVO(ragDocumentMapper.selectById(docId));
         vo.setOverwritten(true);
         vo.setArchivedVersionNo(oldVersion);
         return vo;
@@ -341,7 +351,7 @@ public class RagServiceImpl implements RagService {
         return ragDocumentVersionMapper.selectList(new LambdaQueryWrapper<RagDocumentVersionEntity>()
                         .eq(RagDocumentVersionEntity::getDocId, docId)
                         .orderByDesc(RagDocumentVersionEntity::getVersionNo))
-                .stream().map(this::toVersionVO).toList();
+                .stream().map(documentConverter::toVersionVO).toList();
     }
 
     @Override
@@ -357,27 +367,6 @@ public class RagServiceImpl implements RagService {
         vo.setFileName("v" + v.getVersionNo() + "_" + v.getFileName());
         vo.setFileType(RagUtils.typeOf(v.getFileName()));
         vo.setData(data);
-        return vo;
-    }
-
-    private RagDocumentVersionVO toVersionVO(RagDocumentVersionEntity v) {
-        RagDocumentVersionVO vo = new RagDocumentVersionVO();
-        vo.setId(v.getId());
-        vo.setDocId(v.getDocId());
-        vo.setVersionNo(v.getVersionNo());
-        vo.setFileName(v.getFileName());
-        vo.setFileSize(v.getFileSize());
-        vo.setFileHash(v.getFileHash());
-        vo.setSegmentCount(v.getSegmentCount());
-        vo.setSplitterType(v.getSplitterType());
-        vo.setSegmentSize(v.getSegmentSize());
-        vo.setOverlapSize(v.getOverlapSize());
-        vo.setSplitterPattern(v.getSplitterPattern());
-        vo.setParseTime(v.getParseTime());
-        vo.setUploadBy(v.getUploadBy());
-        vo.setArchivedBy(v.getArchivedBy());
-        vo.setArchivedTime(v.getArchivedTime());
-        vo.setCreateTime(v.getCreateTime());
         return vo;
     }
 
@@ -475,7 +464,7 @@ public class RagServiceImpl implements RagService {
             ragDocumentMapper.updateById(entity);
             log.info("文档[{}]已上传(仅保存, 待解析): id={}, 库={}, 存储={}, 对象={}",
                     fileName, docId, targetCollectionId, activeStorage.type(), objectKey);
-            return toVO(entity);
+            return documentConverter.toVO(entity);
         } catch (Exception e) {
             // 失败回滚: 删元数据记录 + 删已保存文件(此阶段无向量, 无需清理)
             ragDocumentMapper.deleteById(docId);
@@ -882,37 +871,7 @@ public class RagServiceImpl implements RagService {
         // 3. 交给独立线程池异步执行(读文件/切分/向量化为耗时任务, 不占 HTTP 线程)
         parseWorker.executeParse(id);
         log.info("文档[{}]解析任务已提交(异步执行)", entity.getFileName());
-        return toProgressVO(entity);
-    }
-
-    /** 实体 → 列表 VO(字段一一对应) */
-    private RagDocumentVO toVO(RagDocumentEntity e) {
-        RagDocumentVO vo = new RagDocumentVO();
-        vo.setId(e.getId());
-        vo.setFileName(e.getFileName());
-        vo.setFileSize(e.getFileSize());
-        vo.setFileType(e.getFileType());
-        vo.setFilePath(e.getFilePath());
-        vo.setSegmentCount(e.getSegmentCount());
-        vo.setStatus(e.getStatus());
-        vo.setProgress(e.getProgress());
-        vo.setErrorMsg(e.getErrorMsg());
-        vo.setRetryCount(e.getRetryCount());
-        vo.setParseTime(e.getParseTime());
-        vo.setSplitterType(e.getSplitterType());
-        vo.setSegmentSize(e.getSegmentSize());
-        vo.setOverlapSize(e.getOverlapSize());
-        vo.setSplitterPattern(e.getSplitterPattern());
-        vo.setCreateTime(e.getCreateTime());
-        vo.setParseDurationMs(e.getParseDurationMs());
-        vo.setUploadBy(e.getUploadBy());
-        vo.setUpdateBy(e.getUpdateBy());
-        vo.setUpdateTime(e.getUpdateTime());
-        vo.setStorageType(e.getStorageType());
-        vo.setFileHash(e.getFileHash());
-        vo.setVersionNo(e.getVersionNo());
-        vo.setCollectionId(e.getCollectionId());
-        return vo;
+        return documentConverter.toProgressVO(entity);
     }
 
     /** 归属规整: null → 0(默认知识库虚拟库); >0 必须存在, 否则明确报错 */
@@ -945,18 +904,6 @@ public class RagServiceImpl implements RagService {
                 .set(RagDocumentEntity::getCollectionId, target));
         log.info("批量移动文档到库[{}]: 请求 {} 个, 成功 {}", target, distinct.size(), moved);
         return moved;
-    }
-
-    /** 实体 → 解析进度 VO(触发接口返回值) */
-    private RagParseProgressVO toProgressVO(RagDocumentEntity e) {
-        RagParseProgressVO vo = new RagParseProgressVO();
-        vo.setId(e.getId());
-        vo.setFileName(e.getFileName());
-        vo.setStatus(e.getStatus());
-        vo.setProgress(e.getProgress());
-        vo.setErrorMsg(e.getErrorMsg());
-        vo.setRetryCount(e.getRetryCount());
-        return vo;
     }
 
     @Override
@@ -992,7 +939,7 @@ public class RagServiceImpl implements RagService {
                 .map(RagDocumentEntity::getCollectionId).toList());
         List<RagDocumentVO> records = new ArrayList<>(result.getRecords().size());
         for (RagDocumentEntity e : result.getRecords()) {
-            RagDocumentVO vo = toVO(e);
+            RagDocumentVO vo = documentConverter.toVO(e);
             Long cid = e.getCollectionId();
             vo.setCollectionName(cid == null ? null : names.get(cid));
             records.add(vo);
@@ -1044,18 +991,7 @@ public class RagServiceImpl implements RagService {
         Page<RagSegmentEntity> result = ragSegmentMapper.selectPage(Page.of(safePage, safeSize), wrapper);
         List<RagDocSegmentVO> records = new ArrayList<>(result.getRecords().size());
         for (RagSegmentEntity s : result.getRecords()) {
-            RagDocSegmentVO vo = new RagDocSegmentVO();
-            vo.setId(s.getId());
-            vo.setSeq(s.getSeq());
-            vo.setPage(s.getPage());
-            vo.setElementType(s.getElementType());
-            vo.setSectionPath(s.getSectionPath());
-            vo.setRowStart(s.getRowStart());
-            vo.setRowEnd(s.getRowEnd());
-            vo.setRowTotal(s.getRowTotal());
-            vo.setCharCount(s.getContent() == null ? 0 : s.getContent().length());
-            vo.setContent(s.getContent());
-            records.add(vo);
+            records.add(documentConverter.toSegmentVO(s));
         }
 
         RagSegmentPageVO vo = new RagSegmentPageVO();
@@ -1092,18 +1028,8 @@ public class RagServiceImpl implements RagService {
 
         List<RagImageVO> records = new ArrayList<>(result.getRecords().size());
         for (RagImageEntity img : result.getRecords()) {
-            RagImageVO vo = new RagImageVO();
-            vo.setId(img.getId());
-            vo.setDocId(img.getDocId());
+            RagImageVO vo = imageConverter.toVO(img);
             vo.setDocName(docNames.get(img.getDocId()));
-            vo.setFileName(img.getFileName());
-            vo.setPage(img.getPage());
-            vo.setMime(img.getMime());
-            vo.setWidth(img.getWidth());
-            vo.setHeight(img.getHeight());
-            vo.setCaption(img.getCaption());
-            vo.setObjectKey(img.getObjectKey());
-            vo.setCreateTime(img.getCreateTime());
             records.add(vo);
         }
 
