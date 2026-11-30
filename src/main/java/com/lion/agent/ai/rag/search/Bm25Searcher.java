@@ -56,9 +56,16 @@ public class Bm25Searcher {
     /**
      * BM25 检索: 返回得分 > 0 的前 topK 条(按分倒序)。
      * 片段元数据(docId/fileName/page)补齐后与向量路统一为 RetrievedSegment。
+     *
+     * @param docIds 限定文档范围(知识库隔离: SQL in(doc_id) 过滤; null = 全部库)
      */
-    public List<RetrievedSegment> search(String query, int topK) {
-        List<RagSegmentEntity> all = segmentMapper.selectList(null);
+    public List<RetrievedSegment> search(String query, int topK, List<Long> docIds) {
+        List<RagSegmentEntity> all = docIds == null
+                ? segmentMapper.selectList(null)
+                : (docIds.isEmpty()
+                        ? List.of()
+                        : segmentMapper.selectList(new LambdaQueryWrapper<RagSegmentEntity>()
+                                .in(RagSegmentEntity::getDocId, docIds)));
         if (all.isEmpty()) {
             return List.of();
         }

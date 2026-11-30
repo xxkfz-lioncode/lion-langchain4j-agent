@@ -93,6 +93,33 @@ CREATE TABLE IF NOT EXISTS `llm_call_log` (
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='LLM调用审计日志表';
 
+-- 知识库集合(库)表: 文档逻辑分组(单层平铺不嵌套); collection_id=0 为「默认知识库」虚拟库不占本表记录;
+-- 删除库时库内文档自动回落默认库(向量/片段零改动, 检索隔离走 docId 过滤不依赖库元数据);
+-- 库表携带默认切分配置: 解析弹窗预填库级策略(不同库可有不同解析习惯)
+DROP TABLE IF EXISTS `rag_collection`;
+CREATE TABLE IF NOT EXISTS `rag_collection` (
+    `id`               BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+    `name`             VARCHAR(64)  NOT NULL COMMENT '库名(唯一)',
+    `description`      VARCHAR(255) NULL COMMENT '库描述',
+    `sort_order`       INT          NOT NULL DEFAULT 0 COMMENT '面板展示排序(小在前)',
+    `splitter_type`    VARCHAR(32)  NULL COMMENT '库级默认切分方式(解析弹窗预填, NULL=用全局默认)',
+    `segment_size`     INT          NULL COMMENT '库级默认片段大小(字符)',
+    `overlap_size`     INT          NULL COMMENT '库级默认相邻片段重叠(字符)',
+    `splitter_pattern` VARCHAR(255) NULL COMMENT '库级默认正则(仅 REGEX 方式)',
+    `owner`            VARCHAR(64)  NULL COMMENT '创建人(权限扩展预留, 先记录不鉴权)',
+    `create_time`      DATETIME     DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time`      DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_name` (`name`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='RAG 知识库集合(库)表';
+
+-- 存量库升级(本功能上线前已建库的环境手动执行一次, 新库用上面的 CREATE TABLE 即可):
+-- CREATE TABLE IF NOT EXISTS `rag_collection` (...同上...);
+-- ALTER TABLE `rag_document`
+--     ADD COLUMN `collection_id` BIGINT NOT NULL DEFAULT 0 COMMENT '所属知识库 id(0=默认知识库)' AFTER `file_hash`,
+--     ADD INDEX `idx_collection` (`collection_id`);
+
 -- 知识库文档元信息表(RAG 追加式入库后记录每个文档; 文档主键 id 同时作为向量片段的 docId 元数据,
 -- 用于前端文件列表展示/按文件删除向量)
 DROP TABLE IF EXISTS `rag_document`;
@@ -102,6 +129,7 @@ CREATE TABLE IF NOT EXISTS `rag_document` (
     `file_size`     BIGINT       NOT NULL DEFAULT 0 COMMENT '文件大小(字节)',
     `file_type`     VARCHAR(16)  NOT NULL DEFAULT '' COMMENT '文件类型(扩展名小写, 如 pdf/txt/md/docx/xlsx/pptx)',
     `file_hash`     VARCHAR(64)  NULL COMMENT '文件内容 SHA-256(hex): 上传时计算用于重复检测',
+    `collection_id` BIGINT       NOT NULL DEFAULT 0 COMMENT '所属知识库 id(rag_collection.id; 0=默认知识库虚拟库)',
     `upload_by`     VARCHAR(64)  NULL COMMENT '上传人(登录昵称)',
     `update_by`     VARCHAR(64)  NULL COMMENT '最近操作人(上传/触发解析的登录昵称)',
     `version_no`    INT          NOT NULL DEFAULT 1 COMMENT '当前版本号(首次上传=1, 同名覆盖更新递增)',
@@ -123,7 +151,8 @@ CREATE TABLE IF NOT EXISTS `rag_document` (
     `update_time`   DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     PRIMARY KEY (`id`),
     KEY `idx_create_time` (`create_time`),
-    KEY `idx_file_hash` (`file_hash`)
+    KEY `idx_file_hash` (`file_hash`),
+    KEY `idx_collection` (`collection_id`)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='RAG 知识库文档表';
 

@@ -12,7 +12,7 @@ import java.util.stream.Collectors;
  * 文档切分方式(策略枚举): 一种方式 = 一个 langchain4j {@code DocumentSplitter} 实现 + 一套默认参数。
  * <p>
  * 每种方式都由 {@link DocumentSplitterFactory} 按请求参数构建实例, 前端下拉框数据源也由本枚举生成
- * (见 {@code GET /api/rag/splitters}), 因此前后端只需维护这一份清单。
+ * (见 {@code GET /api/rag-documents/splitters}), 因此前后端只需维护这一份清单。
  * <p>
  * 新增一种切分方式(三步):
  * <ol>

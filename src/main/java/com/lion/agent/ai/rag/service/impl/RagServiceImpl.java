@@ -3,6 +3,7 @@ package com.lion.agent.ai.rag.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lion.agent.ai.rag.pojo.dto.RagUploadItem;
 import com.lion.agent.ai.rag.pojo.vo.*;
 import com.lion.agent.common.exception.BusinessException;
@@ -10,7 +11,9 @@ import com.lion.agent.common.exception.BusinessException;
 import com.lion.agent.ai.rag.pojo.entity.RagDocumentEntity;
 import com.lion.agent.ai.rag.pojo.entity.RagDocumentVersionEntity;
 import com.lion.agent.ai.rag.pojo.entity.RagImageEntity;
+import com.lion.agent.ai.rag.pojo.entity.RagCollectionEntity;
 import com.lion.agent.ai.rag.pojo.entity.RagSegmentEntity;
+import com.lion.agent.ai.rag.mapper.RagCollectionMapper;
 import com.lion.agent.ai.rag.mapper.RagDocumentMapper;
 import com.lion.agent.ai.rag.mapper.RagDocumentVersionMapper;
 import com.lion.agent.ai.rag.mapper.RagImageMapper;
@@ -46,6 +49,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDate;
@@ -53,6 +60,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.HexFormat;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
@@ -67,6 +75,10 @@ import java.util.concurrent.Future;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import java.util.HashSet;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 /**
  * RAG 知识库服务实现
@@ -125,6 +137,8 @@ public class RagServiceImpl implements RagService {
     /** 向量库(重新解析清旧向量/删除文档清向量时直接操作; 问答检索走 HybridRetriever) */
     private final EmbeddingStore<TextSegment> embeddingStore;
     private final RagDocumentMapper ragDocumentMapper;
+    /** 知识库集合 Mapper: 文档归属校验 / 列表库名填充 / 问答范围限定 */
+    private final RagCollectionMapper ragCollectionMapper;
     /** 全部存储实现(local + minio), 按各自 type() 索引; 存量文件按 rag_document.storage_type 路由 */
     private final Map<String, FileStorage> storages;
     /** 激活存储(lion.rag.storage-type): 新上传文件落这里 */
@@ -145,11 +159,14 @@ public class RagServiceImpl implements RagService {
     private final UserService userService;
     /** 历史版本 Mapper: 同名覆盖更新时归档旧版本 */
     private final RagDocumentVersionMapper ragDocumentVersionMapper;
+    /** JSON 序列化(导出 manifest.json / segments.json 用, Spring Boot 自动配置含 JavaTimeModule) */
+    private final ObjectMapper objectMapper;
 
     public RagServiceImpl(ChatModel chatModel,
                           EmbeddingStore<TextSegment> embeddingStore,
                           DocumentSplitterFactory splitterFactory,
                           RagDocumentMapper ragDocumentMapper,
+                          RagCollectionMapper ragCollectionMapper,
                           List<FileStorage> storageImpls,
                           RagParseWorker parseWorker,
                           HybridRetriever hybridRetriever,
@@ -159,11 +176,13 @@ public class RagServiceImpl implements RagService {
                           RagImageMapper ragImageMapper,
                           UserService userService,
                           RagDocumentVersionMapper ragDocumentVersionMapper,
+                          ObjectMapper objectMapper,
                           @Value("${lion.rag.storage-type:local}") String activeStorageType) {
         this.chatModel = chatModel;
         this.embeddingStore = embeddingStore;
         this.splitterFactory = splitterFactory;
         this.ragDocumentMapper = ragDocumentMapper;
+        this.ragCollectionMapper = ragCollectionMapper;
         this.parseWorker = parseWorker;
         this.hybridRetriever = hybridRetriever;
         this.reranker = reranker;
@@ -172,6 +191,7 @@ public class RagServiceImpl implements RagService {
         this.ragImageMapper = ragImageMapper;
         this.userService = userService;
         this.ragDocumentVersionMapper = ragDocumentVersionMapper;
+        this.objectMapper = objectMapper;
         this.storages = storageImpls.stream()
                 .collect(Collectors.toMap(FileStorage::type, Function.identity()));
         FileStorage active = storages.get(activeStorageType);
@@ -195,6 +215,15 @@ public class RagServiceImpl implements RagService {
         return ragDocumentMapper.selectOne(new LambdaQueryWrapper<RagDocumentEntity>()
                 .eq(RagDocumentEntity::getFileHash, hash)
                 .last("LIMIT 1"));
+    }
+
+    /** collectionId → 显示名(0/null = 默认知识库虚拟库; 库已删时兜底显示编号) */
+    private String collectionNameOf(Long collectionId) {
+        if (collectionId == null || collectionId == 0) {
+            return "默认知识库";
+        }
+        RagCollectionEntity c = ragCollectionMapper.selectById(collectionId);
+        return c != null ? c.getName() : "编号 " + collectionId;
     }
 
     /**
@@ -380,7 +409,7 @@ public class RagServiceImpl implements RagService {
     }
 
     @Override
-    public RagDocumentVO uploadDocument(String fileName, long fileSize, byte[] data) {
+    public RagDocumentVO uploadDocument(String fileName, long fileSize, byte[] data, Long collectionId) {
         if (fileName == null || fileName.isBlank()) {
             throw new BusinessException("文件名不能为空");
         }
@@ -388,21 +417,34 @@ public class RagServiceImpl implements RagService {
             throw new BusinessException("文件内容为空");
         }
         String type = RagUtils.typeOf(fileName);
-        if ("unsupported".equals(type)) {
-            throw new BusinessException("暂不支持 .doc / .ppt 老版二进制格式, 请另存为 .docx / .pptx 后上传");
+        // 准入校验必须用 isSupported() 白名单: typeOf 的 default 分支是 "txt",
+        // 用它判断会把 json/图片/exe 等任意未知格式静默当纯文本入库(曾导致导出包内 manifest.json 混入)
+        if (!RagUtils.isSupported(fileName)) {
+            if ("unsupported".equals(type)) {
+                throw new BusinessException("暂不支持 .doc / .ppt 老版二进制格式, 请另存为 .docx / .pptx 后上传");
+            }
+            throw new BusinessException("不支持的文件格式:「" + fileName
+                    + "」, 仅支持 pdf/docx/xlsx/xls/pptx/md/txt");
         }
+        // 目标库校验(0/null = 默认知识库虚拟库, 不查表)
+        long targetCollectionId = normalizeCollectionId(collectionId);
 
         String hash = sha256Hex(data);
-        // 1. 相同内容(不论文件名)禁止重复入库 —— 双份向量会让问答重复引用同一来源
+        // 1. 相同内容(不论文件名/不论库)禁止重复入库 —— 全局查重: 双份向量会让问答重复引用同一来源,
+        //    且多花一次 embedding 费用; 报错带上已存在文档的归属库, 方便定位
         RagDocumentEntity dup = findDuplicate(hash);
         if (dup != null) {
             throw new BusinessException("文件内容已存在:「" + dup.getFileName() + "」(编号 " + dup.getId()
+                    + ", 所属: " + collectionNameOf(dup.getCollectionId())
                     + "), 内容未变更无需重复上传");
         }
 
-        // 2. 同名文档 + 内容已变更 → 覆盖更新(归档旧版本 → 清旧向量 → 自动重新解析)
+        // 2. 同名文档 + 内容已变更 → 覆盖更新(归档旧版本 → 清旧向量 → 自动重新解析)。
+        //    仅匹配「目标库内」的同名: 库=文件夹语义, 不同库允许同名不同内容共存;
+        //    覆盖时保持文档原有归属库不变(移动归属走 moveCollection 显式操作)
         RagDocumentEntity sameName = ragDocumentMapper.selectOne(new LambdaQueryWrapper<RagDocumentEntity>()
                 .eq(RagDocumentEntity::getFileName, fileName)
+                .eq(RagDocumentEntity::getCollectionId, targetCollectionId)
                 .orderByDesc(RagDocumentEntity::getId)
                 .last("LIMIT 1"));
         if (sameName != null) {
@@ -416,6 +458,7 @@ public class RagServiceImpl implements RagService {
         entity.setFileSize(fileSize);
         entity.setFileType(type);
         entity.setFileHash(hash);
+        entity.setCollectionId(targetCollectionId);
         entity.setUploadBy(operator);
         entity.setUpdateBy(operator);
         entity.setVersionNo(1);
@@ -430,8 +473,8 @@ public class RagServiceImpl implements RagService {
             entity.setFilePath(objectKey);
             entity.setStorageType(activeStorage.type());
             ragDocumentMapper.updateById(entity);
-            log.info("文档[{}]已上传(仅保存, 待解析): id={}, 存储={}, 对象={}",
-                    fileName, docId, activeStorage.type(), objectKey);
+            log.info("文档[{}]已上传(仅保存, 待解析): id={}, 库={}, 存储={}, 对象={}",
+                    fileName, docId, targetCollectionId, activeStorage.type(), objectKey);
             return toVO(entity);
         } catch (Exception e) {
             // 失败回滚: 删元数据记录 + 删已保存文件(此阶段无向量, 无需清理)
@@ -516,7 +559,8 @@ public class RagServiceImpl implements RagService {
         List<RagBatchUploadVO.Failure> bad = new ArrayList<>();
         for (RagUploadItem item : group) {
             try {
-                RagDocumentVO doc = uploadDocument(item.fileName(), item.fileSize(), item.data());
+                RagDocumentVO doc = uploadDocument(item.fileName(), item.fileSize(), item.data(),
+                        item.collectionId());
                 RagBatchUploadVO.Item it = new RagBatchUploadVO.Item();
                 it.setId(doc.getId());
                 it.setFileName(doc.getFileName());
@@ -536,6 +580,260 @@ public class RagServiceImpl implements RagService {
 
     /** 单组上传结果(并行任务合并回主结果用) */
     private record GroupResult(List<RagBatchUploadVO.Item> items, List<RagBatchUploadVO.Failure> failures) {
+    }
+
+    // ---------------- 压缩包上传(zip 自动展开) ----------------
+
+    /** 压缩包本体上限(含无关文件的整包体积) */
+    private static final long ARCHIVE_MAX_BYTES = 50L * 1024 * 1024;
+    /** 压缩包内单文件上限(与普通上传白名单一致) */
+    private static final long ARCHIVE_ENTRY_MAX_BYTES = 20L * 1024 * 1024;
+    /** 解压后累计字节上限(zip 炸弹防护: 逐条目校验, 超限立即终止) */
+    private static final long ARCHIVE_UNCOMPRESSED_MAX = 100L * 1024 * 1024;
+    /** 压缩包内有效条目上限(超出引导分多包上传) */
+    private static final int ARCHIVE_MAX_ENTRIES = 100;
+
+    @Override
+    public RagBatchUploadVO uploadArchive(String fileName, byte[] data, Long collectionId) {
+        if (fileName == null || !fileName.toLowerCase().endsWith(".zip")) {
+            throw new BusinessException("仅支持 .zip 压缩包(rar/7z 等请先解压后逐个上传)");
+        }
+        if (data == null || data.length == 0) {
+            throw new BusinessException("压缩包内容为空");
+        }
+        if (data.length > ARCHIVE_MAX_BYTES) {
+            throw new BusinessException("压缩包不能超过 50MB");
+        }
+        long targetCollectionId = normalizeCollectionId(collectionId);
+
+        /*
+         * 解压展开: 目录/隐藏文件/__MACOSX 元数据跳过; basename 重名只取首个(同名不同内容
+         * 在批量上传里会触发覆盖更新, 展开阶段无法区分, 直接拦下更安全); 非白名单格式
+         * (含嵌套 zip/rar/图片等)记失败明细, 不中断整包 —— 与批量上传的单文件失败语义一致
+         */
+        List<RagUploadItem> items = new ArrayList<>();
+        List<RagBatchUploadVO.Failure> skips = new ArrayList<>();
+        Set<String> seenNames = new HashSet<>();
+        long totalUncompressed = 0;
+        try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(data), StandardCharsets.UTF_8)) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                if (entry.isDirectory()) {
+                    continue;
+                }
+                String rawName = entry.getName();
+                // 只取 basename 并做非法字符清洗(不按 entry 目录结构落库, 天然规避 Zip Slip 目录穿越)
+                String baseName = FileStorage.sanitizeFileName(
+                        rawName.substring(rawName.lastIndexOf('/') + 1));
+                if (baseName.isBlank() || baseName.startsWith(".") || rawName.contains("__MACOSX")) {
+                    continue;
+                }
+                int consumed = items.size() + skips.size();
+                if (consumed >= ARCHIVE_MAX_ENTRIES) {
+                    skips.add(failureOf(baseName, "压缩包内文件超过 " + ARCHIVE_MAX_ENTRIES + " 个, 已截断, 请分多包上传"));
+                    break;
+                }
+                byte[] content = zis.readAllBytes(); // 读到当前 entry 结束
+                totalUncompressed += content.length;
+                if (totalUncompressed > ARCHIVE_UNCOMPRESSED_MAX) {
+                    throw new BusinessException("压缩包解压后总大小超过 100MB, 请分多包上传");
+                }
+                if (content.length == 0) {
+                    skips.add(failureOf(baseName, "文件内容为空"));
+                    continue;
+                }
+                if (content.length > ARCHIVE_ENTRY_MAX_BYTES) {
+                    skips.add(failureOf(baseName, "单文件超过 20MB"));
+                    continue;
+                }
+                // 包内条目同样按白名单过滤(typeOf 的 default="txt" 会放行 json 等任意格式)
+                if (!RagUtils.isSupported(baseName)) {
+                    String reason = "unsupported".equals(RagUtils.typeOf(baseName))
+                            ? "不支持 .doc/.ppt 老版二进制格式, 请另存为 .docx/.pptx"
+                            : "不支持的格式(仅支持 pdf/docx/xlsx/xls/pptx/md/txt)";
+                    skips.add(failureOf(baseName, reason));
+                    continue;
+                }
+                if (!seenNames.add(baseName.toLowerCase())) {
+                    skips.add(failureOf(baseName, "压缩包内文件名重复, 已跳过(仅保留首个)"));
+                    continue;
+                }
+                items.add(new RagUploadItem(baseName, content.length, content, targetCollectionId));
+            }
+        } catch (IOException e) {
+            throw new BusinessException("压缩包读取失败: " + RagUtils.rootMessage(e));
+        }
+        if (items.isEmpty()) {
+            throw new BusinessException("压缩包内没有可导入的知识文档"
+                    + (skips.isEmpty() ? "(包为空)" : ", " + skips.size() + " 个文件被跳过"));
+        }
+        // 展开结果走批量上传完整语义(内容查重/同名覆盖更新/失败明细), 跳过项并入失败明细
+        RagBatchUploadVO vo = batchUploadDocuments(items);
+        vo.setFail(vo.getFail() + skips.size());
+        vo.getFailures().addAll(0, skips);
+        log.info("压缩包[{}]展开上传完成: 展开 {} 个文件, 跳过 {}, 成功 {}, 失败 {}",
+                fileName, items.size(), skips.size(), vo.getSuccess(), vo.getFail());
+        return vo;
+    }
+
+    /** 构造失败明细项 */
+    private RagBatchUploadVO.Failure failureOf(String fileName, String message) {
+        RagBatchUploadVO.Failure f = new RagBatchUploadVO.Failure();
+        f.setFileName(fileName);
+        f.setMessage(message);
+        return f;
+    }
+
+    // ---------------- 知识库整体导出(zip) ----------------
+
+    /** 单库导出文档数上限: 流式打包虽不占内存, 但同步响应时间随文档数线性增长, 超限引导分库导出 */
+    private static final int EXPORT_MAX_DOCS = 200;
+
+    @Override
+    public RagCollectionExportPreviewVO previewExport(Long collectionId) {
+        long cid = normalizeCollectionId(collectionId);
+        String libName = resolveExportLibName(cid);
+        List<RagDocumentEntity> docs = listExportDocs(cid, libName);
+        RagCollectionExportPreviewVO vo = new RagCollectionExportPreviewVO();
+        vo.setLibName(libName);
+        vo.setDocumentCount((long) docs.size());
+        vo.setSegmentCount(docs.stream()
+                .mapToLong(d -> d.getSegmentCount() == null ? 0 : d.getSegmentCount()).sum());
+        vo.setTotalBytes(docs.stream()
+                .mapToLong(d -> d.getFileSize() == null ? 0 : d.getFileSize()).sum());
+        List<Long> docIds = docs.stream().map(RagDocumentEntity::getId).toList();
+        vo.setVersionCount(docIds.isEmpty() ? 0 : ragDocumentVersionMapper.selectCount(
+                new LambdaQueryWrapper<RagDocumentVersionEntity>()
+                        .in(RagDocumentVersionEntity::getDocId, docIds)));
+        return vo;
+    }
+
+    @Override
+    public void exportCollection(Long collectionId, boolean includeVersions, OutputStream out) {
+        long cid = normalizeCollectionId(collectionId);
+        String libName = resolveExportLibName(cid);
+        List<RagDocumentEntity> docs = listExportDocs(cid, libName);
+        long startMs = System.currentTimeMillis();
+        List<String> errors = new ArrayList<>();
+        List<Long> docIds = docs.stream().map(RagDocumentEntity::getId).toList();
+        try (ZipOutputStream zip = new ZipOutputStream(out, StandardCharsets.UTF_8)) {
+            // 1. manifest.json —— 库信息 + 文档元数据(将来「导入」功能据此重建)
+            RagCollectionEntity collection = cid == 0 ? null : ragCollectionMapper.selectById(cid);
+            Map<String, Object> manifest = new LinkedHashMap<>();
+            manifest.put("exportVersion", 1);
+            manifest.put("exportTime", LocalDateTime.now().withNano(0).toString());
+            manifest.put("collectionId", cid);
+            manifest.put("collectionName", libName);
+            if (collection != null) {
+                manifest.put("description", collection.getDescription());
+                manifest.put("splitterType", collection.getSplitterType());
+                manifest.put("segmentSize", collection.getSegmentSize());
+                manifest.put("overlapSize", collection.getOverlapSize());
+                manifest.put("splitterPattern", collection.getSplitterPattern());
+            }
+            manifest.put("documents", docs.stream().map(this::toExportDocMap).collect(Collectors.toList()));
+            writeZipEntry(zip, "manifest.json", objectMapper.writeValueAsBytes(manifest));
+
+            // 2. files/ —— 当前版本原文(按各文档记录的 storage_type 路由读取)
+            for (RagDocumentEntity d : docs) {
+                String entry = "files/" + d.getId() + "_"
+                        + FileStorage.sanitizeFileName(d.getFileName());
+                try {
+                    writeZipEntry(zip, entry, storageOf(d).load(d.getFilePath()));
+                } catch (Exception e) {
+                    errors.add("files/" + entry + ": " + RagUtils.rootMessage(e));
+                    log.warn("导出: 文档[{}]原文读取失败: {}", d.getId(), RagUtils.rootMessage(e));
+                }
+            }
+
+            // 3. versions/ —— 归档历史版本原文(可选, 按版本记录的 storage_type 路由)
+            if (includeVersions && !docIds.isEmpty()) {
+                List<RagDocumentVersionEntity> versions = ragDocumentVersionMapper.selectList(
+                        new LambdaQueryWrapper<RagDocumentVersionEntity>()
+                                .in(RagDocumentVersionEntity::getDocId, docIds)
+                                .orderByAsc(RagDocumentVersionEntity::getDocId)
+                                .orderByAsc(RagDocumentVersionEntity::getVersionNo));
+                for (RagDocumentVersionEntity v : versions) {
+                    String entry = "versions/" + v.getDocId() + "/v" + v.getVersionNo() + "_"
+                            + FileStorage.sanitizeFileName(v.getFileName());
+                    try {
+                        FileStorage storage = storages.getOrDefault(v.getStorageType(), activeStorage);
+                        writeZipEntry(zip, entry, storage.load(v.getFilePath()));
+                    } catch (Exception e) {
+                        errors.add(entry + ": " + RagUtils.rootMessage(e));
+                        log.warn("导出: 文档[{}]版本 v{} 读取失败: {}", v.getDocId(), v.getVersionNo(),
+                                RagUtils.rootMessage(e));
+                    }
+                }
+            }
+
+            // 4. errors.txt —— 仅在有失败时写入, 单个对象缺失不毁掉整包
+            if (!errors.isEmpty()) {
+                writeZipEntry(zip, "errors.txt", String.join("\n", errors).getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (IOException e) {
+            throw new BusinessException("导出打包失败: " + RagUtils.rootMessage(e));
+        }
+        log.info("知识库[{}]导出完成: {} 个文档, 版本原文={}, 读取失败={}, 耗时 {}ms",
+                libName, docs.size(), includeVersions, errors.size(),
+                System.currentTimeMillis() - startMs);
+    }
+
+    /** 导出库名(0 = 默认知识库虚拟库; 其余必须存在) */
+    private String resolveExportLibName(long cid) {
+        if (cid == 0) {
+            return "默认知识库";
+        }
+        RagCollectionEntity c = ragCollectionMapper.selectById(cid);
+        if (c == null) {
+            throw new BusinessException("知识库不存在: " + cid);
+        }
+        return c.getName();
+    }
+
+    /** 导出文档列表(全量不分页) + 空库/数量上限校验 */
+    private List<RagDocumentEntity> listExportDocs(long cid, String libName) {
+        List<RagDocumentEntity> docs = ragDocumentMapper.selectList(
+                new LambdaQueryWrapper<RagDocumentEntity>()
+                        .eq(RagDocumentEntity::getCollectionId, cid)
+                        .orderByAsc(RagDocumentEntity::getId));
+        if (docs.isEmpty()) {
+            throw new BusinessException("知识库「" + libName + "」暂无文档, 无需导出");
+        }
+        if (docs.size() > EXPORT_MAX_DOCS) {
+            throw new BusinessException("该库文档数(" + docs.size() + ")超过导出上限 " + EXPORT_MAX_DOCS
+                    + ", 请分库导出");
+        }
+        return docs;
+    }
+
+    /** 文档元数据 → 导出用 Map(避免序列化内部字段) */
+    private Map<String, Object> toExportDocMap(RagDocumentEntity d) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", d.getId());
+        m.put("fileName", d.getFileName());
+        m.put("fileSize", d.getFileSize());
+        m.put("fileType", d.getFileType());
+        m.put("fileHash", d.getFileHash());
+        m.put("status", d.getStatus());
+        m.put("versionNo", d.getVersionNo());
+        m.put("segmentCount", d.getSegmentCount());
+        m.put("splitterType", d.getSplitterType());
+        m.put("segmentSize", d.getSegmentSize());
+        m.put("overlapSize", d.getOverlapSize());
+        m.put("splitterPattern", d.getSplitterPattern());
+        m.put("storageType", d.getStorageType());
+        m.put("uploadBy", d.getUploadBy());
+        m.put("createTime", d.getCreateTime());
+        m.put("parseTime", d.getParseTime());
+        return m;
+    }
+
+    /** 写一个 zip 条目(UTF-8 文件名由 ZipOutputStream 构造参数保证) */
+    private void writeZipEntry(ZipOutputStream zip, String entryName, byte[] data) throws IOException {
+        zip.putNextEntry(new ZipEntry(entryName));
+        zip.write(data);
+        zip.closeEntry();
     }
 
     @Override
@@ -613,7 +911,40 @@ public class RagServiceImpl implements RagService {
         vo.setStorageType(e.getStorageType());
         vo.setFileHash(e.getFileHash());
         vo.setVersionNo(e.getVersionNo());
+        vo.setCollectionId(e.getCollectionId());
         return vo;
+    }
+
+    /** 归属规整: null → 0(默认知识库虚拟库); >0 必须存在, 否则明确报错 */
+    private long normalizeCollectionId(Long collectionId) {
+        if (collectionId == null || collectionId == 0) {
+            return 0L;
+        }
+        if (ragCollectionMapper.selectById(collectionId) == null) {
+            throw new BusinessException("目标知识库不存在: " + collectionId);
+        }
+        return collectionId;
+    }
+
+    @Override
+    public int moveCollection(List<Long> ids, Long collectionId) {
+        if (ids == null || ids.isEmpty()) {
+            throw new BusinessException("文档 id 列表不能为空");
+        }
+        long target = normalizeCollectionId(collectionId);
+        List<Long> distinct = ids.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (distinct.isEmpty()) {
+            throw new BusinessException("文档 id 列表不能为空");
+        }
+        if (distinct.size() > 100) {
+            throw new BusinessException("单次最多移动 100 个文档");
+        }
+        // 仅改归属字段: 检索隔离走 docId 过滤, 移库即时生效, 向量/片段/版本零改动
+        int moved = ragDocumentMapper.update(null, new LambdaUpdateWrapper<RagDocumentEntity>()
+                .in(RagDocumentEntity::getId, distinct)
+                .set(RagDocumentEntity::getCollectionId, target));
+        log.info("批量移动文档到库[{}]: 请求 {} 个, 成功 {}", target, distinct.size(), moved);
+        return moved;
     }
 
     /** 实体 → 解析进度 VO(触发接口返回值) */
@@ -630,18 +961,21 @@ public class RagServiceImpl implements RagService {
 
     @Override
     public RagDocumentPageVO listDocuments(long page, long size, Integer status, String fileType,
-                                           String startDate, String endDate, String keyword) {
+                                           Long collectionId, String startDate, String endDate, String keyword) {
         long safePage = Math.max(page, 1);
         long safeSize = Math.min(Math.max(size, 1), 100);
         // 参数规整: 空串/空白统一为 null(不筛选), 避免 like 条件拿到空值
         String kw = keyword == null || keyword.isBlank() ? null : keyword.trim();
         String ft = fileType == null || fileType.isBlank()
                 ? null : fileType.trim().toLowerCase(Locale.ROOT);
+        // 库筛选: null = 全部库; 0 = 仅默认知识库(虚拟库); >0 = 指定库
+        boolean filterByCollection = collectionId != null;
 
         LambdaQueryWrapper<RagDocumentEntity> wrapper = new LambdaQueryWrapper<RagDocumentEntity>()
                 .like(kw != null, RagDocumentEntity::getFileName, kw)
                 .eq(status != null, RagDocumentEntity::getStatus, status)
                 .eq(ft != null, RagDocumentEntity::getFileType, ft)
+                .eq(filterByCollection, RagDocumentEntity::getCollectionId, collectionId)
                 .orderByAsc(RagDocumentEntity::getId);
         // 时间范围: 日期串 yyyy-MM-dd → [起日 00:00, 止日次日 00:00), 止日含当日
         LocalDate start = parseDate(startDate, "startDate");
@@ -654,9 +988,14 @@ public class RagServiceImpl implements RagService {
         }
 
         Page<RagDocumentEntity> result = ragDocumentMapper.selectPage(Page.of(safePage, safeSize), wrapper);
+        Map<Long, String> names = collectionNames(result.getRecords().stream()
+                .map(RagDocumentEntity::getCollectionId).toList());
         List<RagDocumentVO> records = new ArrayList<>(result.getRecords().size());
         for (RagDocumentEntity e : result.getRecords()) {
-            records.add(toVO(e));
+            RagDocumentVO vo = toVO(e);
+            Long cid = e.getCollectionId();
+            vo.setCollectionName(cid == null ? null : names.get(cid));
+            records.add(vo);
         }
 
         RagDocumentPageVO vo = new RagDocumentPageVO();
@@ -958,13 +1297,28 @@ public class RagServiceImpl implements RagService {
     }
 
     @Override
-    public RagAnswerVO answer(String question) {
+    public RagAnswerVO answer(String question, Long collectionId) {
         if (question == null || question.isBlank()) {
             throw new BusinessException("问题内容不能为空");
         }
 
-        // 1. 混合检索: 向量路(语义) + BM25 路(字面) 双路召回 → RRF 融合(见 HybridRetriever)
-        List<RetrievedSegment> fused = hybridRetriever.retrieve(question);
+        // 1. 检索范围限定: 指定库时解析为该库文档 id 列表(docId IN 过滤 —— 移库只改归属字段, 即时生效)
+        List<Long> scopeDocIds = null;
+        if (collectionId != null && collectionId != 0) {
+            scopeDocIds = ragDocumentMapper.selectList(new LambdaQueryWrapper<RagDocumentEntity>()
+                            .select(RagDocumentEntity::getId)
+                            .eq(RagDocumentEntity::getCollectionId, collectionId))
+                    .stream().map(RagDocumentEntity::getId).toList();
+            if (scopeDocIds.isEmpty()) {
+                RagAnswerVO empty = new RagAnswerVO();
+                empty.setAnswer("该知识库暂无文档, 请先上传并解析知识文档后再提问。");
+                empty.setSources(List.of());
+                return empty;
+            }
+        }
+
+        // 2. 混合检索: 向量路(语义) + BM25 路(字面) 双路召回 → RRF 融合(见 HybridRetriever)
+        List<RetrievedSegment> fused = hybridRetriever.retrieve(question, scopeDocIds);
         if (fused.isEmpty()) {
             RagAnswerVO empty = new RagAnswerVO();
             empty.setAnswer("知识库中暂时没有与您的问题相关的资料, 请先导入知识文档, 或换个问法试试。");
@@ -1007,8 +1361,50 @@ public class RagServiceImpl implements RagService {
 
         RagAnswerVO vo = new RagAnswerVO();
         vo.setAnswer(response.aiMessage().text());
-        vo.setSources(top.stream().map(this::toSource).toList());
+        // 引用来源标注所属库名: 命中文档 → 归属库 → 库名(展示用, 查不到为 null 前端省略)
+        Map<Long, String> sourceCollectionNames = collectionNamesOfSourceDocs(top);
+        vo.setSources(top.stream().map(r -> toSource(r, sourceCollectionNames)).toList());
         return vo;
+    }
+
+    /** 命中片段 docId → 所属库名映射(引用来源展示用) */
+    private Map<Long, String> collectionNamesOfSourceDocs(List<RagReranker.RerankResult> top) {
+        List<Long> docIds = new ArrayList<>();
+        for (RagReranker.RerankResult r : top) {
+            String docId = r.segment().segment().metadata().getString(META_DOC_ID);
+            if (docId != null && !docId.isBlank()) {
+                try {
+                    docIds.add(Long.valueOf(docId));
+                } catch (NumberFormatException ignored) {
+                    // 元数据异常不阻断回答
+                }
+            }
+        }
+        if (docIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, Long> docToCollection = new HashMap<>();
+        for (RagDocumentEntity d : ragDocumentMapper.selectBatchIds(docIds)) {
+            docToCollection.put(d.getId(), d.getCollectionId());
+        }
+        Map<Long, String> names = collectionNames(new ArrayList<>(docToCollection.values()));
+        Map<Long, String> result = new HashMap<>();
+        docToCollection.forEach((docId, cid) -> result.put(docId, cid == null ? null : names.get(cid)));
+        return result;
+    }
+
+    /** 库 id 列表 → 库名映射(0/未知库无记录, 映射中无键) */
+    private Map<Long, String> collectionNames(List<Long> collectionIds) {
+        List<Long> distinct = collectionIds.stream()
+                .filter(id -> id != null && id > 0).distinct().toList();
+        if (distinct.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, String> map = new HashMap<>();
+        for (RagCollectionEntity c : ragCollectionMapper.selectBatchIds(distinct)) {
+            map.put(c.getId(), c.getName());
+        }
+        return map;
     }
 
     /** 降级排序: 保持融合顺序, 用向量相似度当作展示分数(BM25-only 命中的片段无向量分为 null) */
@@ -1023,12 +1419,14 @@ public class RagServiceImpl implements RagService {
      * score = 精排相关性 × 100(降级时为向量相似度); vectorScore 保留向量召回分供对比;
      * 文档名/docId/页码来自片段元数据, 全文供详情展示, 摘要截断供列表展示
      */
-    private RagSourceVO toSource(RagReranker.RerankResult result) {
+    private RagSourceVO toSource(RagReranker.RerankResult result, Map<Long, String> collectionNames) {
         TextSegment segment = result.segment().segment();
         Metadata meta = segment.metadata();
         RagSourceVO vo = new RagSourceVO();
         String docId = meta.getString(META_DOC_ID);
-        vo.setDocId(docId == null || docId.isBlank() ? null : Long.valueOf(docId));
+        Long parsedDocId = docId == null || docId.isBlank() ? null : Long.valueOf(docId);
+        vo.setDocId(parsedDocId);
+        vo.setCollectionName(parsedDocId == null ? null : collectionNames.get(parsedDocId));
         vo.setFileName(meta.getString(META_FILE_NAME));
         vo.setElementType(meta.getString(META_ELEMENT_TYPE));
         String imageId = meta.getString(META_IMAGE_ID);

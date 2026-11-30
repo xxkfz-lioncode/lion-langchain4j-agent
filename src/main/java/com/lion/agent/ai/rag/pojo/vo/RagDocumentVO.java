@@ -64,6 +64,12 @@ public class RagDocumentVO {
     /** 当前版本号(首次上传=1, 同名覆盖更新递增) */
     private Integer versionNo;
 
+    /** 所属知识库 id(0 = 默认知识库虚拟库) */
+    private Long collectionId;
+
+    /** 所属知识库名(列表填充; 0 → null 前端显示「默认知识库」) */
+    private String collectionName;
+
     /** 仅上传接口返回: 本次是否为同名覆盖更新 */
     private Boolean overwritten;
 

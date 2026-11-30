@@ -8,10 +8,24 @@
           知识问答
           <span class="chat-sub">{{ statusText }}</span>
         </div>
-        <el-button size="small" :disabled="loading || !segments" @click="handleClear">
-          <el-icon class="toolbar-icon"><Brush /></el-icon>
-          清空对话
-        </el-button>
+        <div class="toolbar-right">
+          <!-- 检索范围: 全部知识库 / 默认知识库 / 自建库(限定后仅在该库文档的片段中检索) -->
+          <el-select
+            v-model="scopeId"
+            size="small"
+            class="scope-select"
+            :disabled="loading"
+            title="限定检索范围: 仅在所选知识库的文档片段中检索"
+          >
+            <el-option label="范围: 全部知识库" :value="null" />
+            <el-option label="默认知识库" :value="0" />
+            <el-option v-for="c in collections" :key="c.id" :label="c.name" :value="c.id" />
+          </el-select>
+          <el-button size="small" :disabled="loading || !segments" @click="handleClear">
+            <el-icon class="toolbar-icon"><Brush /></el-icon>
+            清空对话
+          </el-button>
+        </div>
       </div>
 
       <!-- 消息列表 -->
@@ -56,6 +70,7 @@
                   >
                     <div class="source-head">
                       <span class="source-idx">{{ si + 1 }}</span>
+                      <span v-if="s.collectionName" class="source-lib">{{ s.collectionName }}</span>
                       <span class="source-name" :title="s.fileName">{{ s.fileName || '未知文档' }}</span>
                       <span v-if="s.elementType === 'image'" class="source-image"
                             title="来源为图片描述(VLM 看图说话生成)">图片</span>
@@ -128,7 +143,7 @@ import { ElMessage } from 'element-plus'
 import { Brush, Reading, Collection, ArrowDown } from '@element-plus/icons-vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
-import { ragChat, getRagDocuments } from '@/api/rag'
+import { ragChat, getRagCollections, getRagDocuments } from '@/api/rag'
 
 const listRef = ref()
 const input = ref('')
@@ -138,6 +153,20 @@ const messages = ref([])
 const segments = ref(0)
 /** 知识库中待解析文档数(用于精准提示) */
 const unparsedCount = ref(0)
+
+/** 自建知识库列表(范围下拉数据源) */
+const collections = ref([])
+/** 检索范围(null = 全部知识库; 0 = 默认知识库; >0 = 指定库) */
+const scopeId = ref(null)
+
+/** 拉取库列表(失败不阻断页面, 范围下拉仍含全部/默认两项) */
+async function loadCollections() {
+  try {
+    collections.value = (await getRagCollections()) || []
+  } catch (e) {
+    collections.value = []
+  }
+}
 
 const statusText = computed(() =>
   segments.value ? `已入库 ${segments.value} 个片段 · 千问模型` : '知识库为空 · 千问模型'
@@ -168,12 +197,17 @@ function scrollToBottom() {
   })
 }
 
-/** 拉取文档列表, 计算已入库片段数与待解析数(失败不阻断页面) */
+/**
+ * 拉取知识库状态: 一次轻量分页请求(size=1)即可拿到
+ * - segmentTotal: 后端全库片段总数(不随筛选变化)
+ * - total: 带 status=0 筛选的待解析文档数
+ * 注意 getRagDocuments 返回的是分页对象 { records, total, segmentTotal, ... }, 不是数组
+ */
 async function loadKnowledgeStatus() {
   try {
-    const list = (await getRagDocuments()) || []
-    segments.value = list.reduce((sum, d) => sum + (d.segmentCount || 0), 0)
-    unparsedCount.value = list.filter((d) => d.status === 0).length
+    const data = (await getRagDocuments({ page: 1, size: 1, status: 0 })) || {}
+    segments.value = data.segmentTotal || 0
+    unparsedCount.value = data.total || 0
   } catch (e) {
     // 拉取失败保持现状
   }
@@ -211,7 +245,7 @@ async function handleSend() {
   scrollToBottom()
 
   try {
-    const reply = (await ragChat(text)) || {}
+    const reply = (await ragChat(text, scopeId.value)) || {}
     aiMsg.streaming = false
     const answer = reply.answer || ''
     aiMsg.sources = reply.sources || []
@@ -252,6 +286,7 @@ function handleClear() {
 
 onMounted(() => {
   loadKnowledgeStatus()
+  loadCollections()
 })
 </script>
 
@@ -310,6 +345,29 @@ onMounted(() => {
 
 .toolbar-icon {
   margin-right: 4px;
+}
+
+.toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.scope-select {
+  width: 160px;
+}
+
+.source-lib {
+  flex-shrink: 0;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: #2d6cdf;
+  background: #f0f6ff;
+  padding: 1px 7px;
+  border-radius: 8px;
 }
 
 .chat-body {

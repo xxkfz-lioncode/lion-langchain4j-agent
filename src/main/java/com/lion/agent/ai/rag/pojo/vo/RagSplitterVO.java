@@ -3,7 +3,7 @@ package com.lion.agent.ai.rag.pojo.vo;
 import lombok.Data;
 
 /**
- * 可选的文档切分方式(前端下拉框数据源, 由 {@code GET /api/rag/splitters} 返回)
+ * 可选的文档切分方式(前端下拉框数据源, 由 {@code GET /api/rag-documents/splitters} 返回)
  */
 @Data
 public class RagSplitterVO {

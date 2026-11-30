@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
 
 const routes = [
@@ -182,5 +183,43 @@ router.beforeEach((to) => {
   }
   return true
 })
+
+// ---------------- 动态导入(chunk)失败兜底 ----------------
+// 症状: 重新构建部署后, 浏览器里已打开的旧页面切菜单时仍在请求旧 hash 的 chunk(已被
+// 新构建删除) → 404 → 路由组件加载失败 → 内容区静默白屏, 手动刷新才恢复。
+// 方案: chunk 加载失败时自动整页刷新拿最新 index.html(记住目标路由, 刷新后直达);
+// sessionStorage 标记防死循环 —— 刷新后再失败(真 404/网络断)只提示, 不再刷新。
+const CHUNK_RELOAD_FLAG = 'chunk-reload-once'
+const CHUNK_REDIRECT_KEY = 'chunk-reload-redirect'
+
+router.onError((error, to) => {
+  const msg = String(error?.message || '')
+  const chunkFailed = /Failed to fetch dynamically imported module|Importing a module script failed|Loading CSS chunk|Loading chunk/i.test(msg)
+  if (chunkFailed) {
+    if (!sessionStorage.getItem(CHUNK_RELOAD_FLAG)) {
+      sessionStorage.setItem(CHUNK_RELOAD_FLAG, '1')
+      if (to?.fullPath) {
+        sessionStorage.setItem(CHUNK_REDIRECT_KEY, to.fullPath)
+      }
+      window.location.reload()
+      return
+    }
+    sessionStorage.removeItem(CHUNK_RELOAD_FLAG)
+    ElMessage.error('页面资源加载失败, 请检查网络或刷新浏览器重试')
+  }
+  console.error('[router] 路由加载失败:', error)
+})
+
+// 刷新后成功进入页面, 清除防死循环标记
+router.afterEach(() => {
+  sessionStorage.removeItem(CHUNK_RELOAD_FLAG)
+})
+
+// 刷新落地后直达用户原本想去的页面(自动刷新停留在旧 URL)
+const chunkRedirect = sessionStorage.getItem(CHUNK_REDIRECT_KEY)
+if (chunkRedirect) {
+  sessionStorage.removeItem(CHUNK_REDIRECT_KEY)
+  router.replace(chunkRedirect).catch(() => {})
+}
 
 export default router

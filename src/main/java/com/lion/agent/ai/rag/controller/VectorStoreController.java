@@ -8,6 +8,7 @@ import com.lion.agent.ai.rag.pojo.vo.RagSegmentVO;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -21,8 +22,8 @@ import java.util.Map;
 /**
  * 向量库查询接口(独立于 RAG 业务接口, 供前端"向量库查询"页面随时翻看入库数据)
  * <p>
- * 与 {@link RagController} 的分工:
- * - RagController: 业务操作(上传/问答/删除);
+ * 与 RAG 业务 Controller 的分工:
+ * - RagDocumentController/RagChatController 等: 业务操作(上传/问答/删除);
  * - 本类: 只读排查, 直接查 Milvus 的数据库/集合/片段, 不涉及向量计算与业务写入。
  * <p>
  * 连接参数(host/port/database/collection)全部可选:
@@ -30,15 +31,12 @@ import java.util.Map;
  * 登录后可用(位于 /api/** 自动纳入 Sa-Token 登录校验)。
  */
 @Tag(name = "向量库查询", description = "查看 Milvus 数据库/集合/片段内容, 支持自定义连接(需登录)")
+@RequiredArgsConstructor
 @RestController
 @RequestMapping("/api/vector")
 public class VectorStoreController {
 
     private final MilvusVectorInspector milvusVectorInspector;
-
-    public VectorStoreController(MilvusVectorInspector milvusVectorInspector) {
-        this.milvusVectorInspector = milvusVectorInspector;
-    }
 
     // ====================== 连接与结构 ======================
 

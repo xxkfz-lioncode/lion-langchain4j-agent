@@ -4,6 +4,7 @@ import com.lion.agent.ai.rag.pojo.dto.RagUploadItem;
 import com.lion.agent.ai.rag.pojo.vo.*;
 import com.lion.agent.ai.rag.splitter.SplitterConfig;
 
+import java.io.OutputStream;
 import java.util.List;
 
 /**
@@ -32,12 +33,22 @@ public interface RagService {
      * 新文件沿用同一 docId; 旧版已解析过则沿用其切分方案自动重新解析替换向量,
      * 未解析过则保持待解析(切分方式由用户显式选择)。
      *
-     * @param fileName 原始文件名(带扩展名)
-     * @param fileSize 文件大小(字节)
-     * @param data     文件二进制内容
+     * @param fileName     原始文件名(带扩展名)
+     * @param fileSize     文件大小(字节)
+     * @param data         文件二进制内容
+     * @param collectionId 所属库 id(0 = 默认知识库; null 按默认库处理; 库不存在时报错)
      * @return 新建的文档记录(状态=待解析)
      */
-    RagDocumentVO uploadDocument(String fileName, long fileSize, byte[] data);
+    RagDocumentVO uploadDocument(String fileName, long fileSize, byte[] data, Long collectionId);
+
+    /**
+     * 批量移动文档到指定库: 仅改归属字段, 向量/片段零改动(检索隔离走 docId 过滤, 移库即生效)。
+     *
+     * @param ids          文档 id 列表(去重, 单次上限 100)
+     * @param collectionId 目标库 id(0 = 默认知识库)
+     * @return 移动成功的文档数
+     */
+    int moveCollection(List<Long> ids, Long collectionId);
 
     /**
      * 批量上传(一次请求多文件): 逐个文件走 {@link #uploadDocument} 的完整语义
@@ -45,6 +56,31 @@ public interface RagService {
      * 单文件失败(格式不支持/内容重复/内容为空)不阻断其余, 以明细返回。
      */
     RagBatchUploadVO batchUploadDocuments(List<RagUploadItem> items);
+
+    /**
+     * 压缩包上传(zip 自动展开): 解压后按白名单展开为多文档, 走 {@link #batchUploadDocuments} 完整语义
+     * (内容查重/同名覆盖更新)。目录/隐藏文件/__MACOSX 元数据跳过; 嵌套压缩包等非白名单格式记失败明细;
+     * 单条目 ≤ 20MB, 解压累计 ≤ 100MB(zip 炸弹防护), 条目 ≤ 100。
+     */
+    RagBatchUploadVO uploadArchive(String fileName, byte[] data, Long collectionId);
+
+    /**
+     * 知识库导出预览(导出确认框数据源 + 前置校验): 校验库存在/非空(单库上限 200 文档),
+     * 返回库名与文档/片段/版本统计、原文总体积。
+     */
+    RagCollectionExportPreviewVO previewExport(Long collectionId);
+
+    /**
+     * 知识库整体导出(zip 流式打包, 边写边下载不落临时盘):
+     * <ul>
+     *   <li>files/        — 库内全部文档当前版本原文(按存储类型路由读取)</li>
+     *   <li>manifest.json — 库信息 + 文档元数据清单(将来「导入」功能的依据)</li>
+     *   <li>versions/     — 归档历史版本原文(可选, includeVersions)</li>
+     *   <li>errors.txt    — 单个文件读取失败明细(不中断整包)</li>
+     * </ul>
+     * 注意: 导出不含向量数据, 重新导入后需重新解析入库。
+     */
+    void exportCollection(Long collectionId, boolean includeVersions, OutputStream out);
 
     /**
      * 批量删除文档: 一次请求删多个, 内部逐个删除互不影响;
@@ -94,12 +130,13 @@ public interface RagService {
      * @param size     每页条数, 1~100
      * @param status   状态筛选(0待解析/1已解析/2解析中/3失败), null 不筛
      * @param fileType 格式筛选(pdf/docx/pptx/xlsx/xls/md/txt), 空 不筛
+     * @param collectionId 库筛选(0 = 仅默认知识库; null = 全部库)
      * @param startDate 上传时间起(yyyy-MM-dd, 含当日), 空 不筛
      * @param endDate   上传时间止(yyyy-MM-dd, 含当日), 空 不筛
      * @param keyword  文件名关键字, 空 不筛
      */
     RagDocumentPageVO listDocuments(long page, long size, Integer status, String fileType,
-                                    String startDate, String endDate, String keyword);
+                                    Long collectionId, String startDate, String endDate, String keyword);
 
     /**
      * 文档片段明细(片段抽屉): 从 rag_segment 表按 seq 升序物理分页,
@@ -146,10 +183,11 @@ public interface RagService {
     /**
      * 知识库问答: ContentRetriever 检索相关片段 → 组装参考上下文 → 千问生成回答(阻塞式整段返回)
      *
-     * @param question 用户问题
-     * @return 回答文本 + 引用来源列表(检索层注入, 含文档名/匹配度/片段原文)
+     * @param question     用户问题
+     * @param collectionId 检索范围限定库(null/0 = 全部库; 指定库时仅在该库文档的片段中检索)
+     * @return 回答文本 + 引用来源列表(检索层注入, 含文档名/匹配度/片段原文/所属库名)
      */
-    RagAnswerVO answer(String question);
+    RagAnswerVO answer(String question, Long collectionId);
 
     /** 当前知识库总片段数(数据库中成功文档片段数之和) */
     long size();

@@ -42,7 +42,7 @@
             <div class="empty-sub">例如: 近三个月各城市的订单金额排名</div>
             <div class="empty-samples">
               <el-button
-                v-for="s in samples"
+                v-for="s in SAMPLES"
                 :key="s"
                 size="small"
                 plain

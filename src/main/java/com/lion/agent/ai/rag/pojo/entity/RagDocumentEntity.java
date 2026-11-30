@@ -42,6 +42,9 @@ public class RagDocumentEntity {
     /** 当前版本号(首次上传=1; 同名覆盖更新 +1, 被替换的旧版本归档到 rag_document_version) */
     private Integer versionNo;
 
+    /** 所属知识库 id(0 = 默认知识库虚拟库; 检索隔离走 docId 过滤, 移库只改此字段) */
+    private Long collectionId;
+
     /** 切分方式编码(见 SplitterType, 如 recursive/paragraph/regex) */
     private String splitterType;
 

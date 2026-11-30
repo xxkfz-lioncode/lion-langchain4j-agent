@@ -274,7 +274,7 @@ import {
   Link, Lock, MoreFilled, RefreshRight, WarningFilled
 } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { getRagDocuments } from '@/api/rag'
+import { getAllRagDocuments } from '@/api/rag'
 import {
   getVectorCollectionInfo, getVectorCollections, getVectorConnection,
   getVectorDatabases, getVectorSegments
@@ -464,7 +464,8 @@ onMounted(async () => {
 
 async function loadFiles() {
   try {
-    files.value = (await getRagDocuments()) || []
+    // 下拉要列全部来源文件: /documents 是分页接口(size 上限 100), helper 逐页拉齐返回纯数组
+    files.value = await getAllRagDocuments()
   } catch {
     files.value = []
   }

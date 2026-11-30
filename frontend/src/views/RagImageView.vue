@@ -107,7 +107,7 @@
 import { ref, reactive, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Search, Refresh } from '@element-plus/icons-vue'
-import { getRagImages, getRagImageContent, getRagDocuments } from '@/api/rag'
+import { getRagImages, getRagImageContent, getAllRagDocuments } from '@/api/rag'
 
 const docs = ref([])
 const records = ref([])
@@ -212,7 +212,8 @@ function formatTime(t) {
 
 onMounted(async () => {
   try {
-    docs.value = (await getRagDocuments()) || []
+    // /documents 返回分页对象, helper 逐页拉齐为纯数组(下拉选项需要真实文件名/id)
+    docs.value = await getAllRagDocuments()
   } catch (e) {
     docs.value = []
   }

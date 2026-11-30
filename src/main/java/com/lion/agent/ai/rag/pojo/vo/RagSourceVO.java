@@ -14,6 +14,9 @@ public class RagSourceVO {
     /** 来源文档名 */
     private String fileName;
 
+    /** 来源文档所属知识库名(全库检索时区分来源, 默认知识库为 null 前端显示「默认知识库」) */
+    private String collectionName;
+
     /** 片段元素类型(text/paragraph/table/image 等; image = 图片描述片段, 前端展示「图片」徽标) */
     private String elementType;
 

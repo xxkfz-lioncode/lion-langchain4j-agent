@@ -32,7 +32,7 @@
             v-if="m.type === 'item'"
             class="menu-row"
             :class="{ active: route.path === m.path }"
-            @click="router.push(m.path)"
+            @click="onMenuClick(m)"
           >
             <component :is="m.icon" class="menu-ico" />
             <span v-show="!collapsed" class="menu-label">{{ m.label }}</span>
@@ -56,11 +56,15 @@
                 v-for="c in groupChildren(m)"
                 :key="c.path"
                 class="menu-row sub-row"
-                :class="{ active: route.path === c.path }"
-                @click="router.push(c.path)"
+                :class="{ active: !c.href && route.path === c.path }"
+                :title="c.href ? '在新标签页打开外部系统: ' + c.href : undefined"
+                @click="onMenuClick(c)"
               >
                 <component :is="c.icon" class="menu-ico" />
                 <span v-show="!collapsed" class="menu-label">{{ c.label }}</span>
+                <el-icon v-if="c.href && !collapsed" class="menu-ext" title="外部链接">
+                  <TopRight />
+                </el-icon>
               </div>
             </div>
           </div>
@@ -156,12 +160,19 @@
         </div>
       </Teleport>
 
-      <!-- 内容区: key 带 reloadKey, 支持"刷新"只重渲染当前组件而非整页 reload -->
+      <!-- 内容区: 不用 out-in 过渡动画 —— 离场组件(如带轮询/定时更新的页面)在动画期间
+           再次渲染会让 Transition 状态机卡住, 表现为"切菜单偶发白屏, 刷新才恢复"。
+           直接渲染: 新页面立即挂载, 稳定性优先; key 带 reloadKey 保留组件级刷新能力 -->
       <main class="app-content">
-        <router-view v-slot="{ Component }">
-          <transition name="fade-transform" mode="out-in">
-            <component :is="Component" :key="route.path + '::' + reloadKey" />
-          </transition>
+        <!-- 页面组件渲染异常兜底: 显示错误与重试, 不再静默白屏 -->
+        <div v-if="renderError" class="render-error">
+          <el-icon class="render-error-icon"><WarningFilled /></el-icon>
+          <div class="render-error-title">页面加载失败</div>
+          <div class="render-error-msg">{{ renderError }}</div>
+          <el-button type="primary" size="small" @click="retryRender">重试加载</el-button>
+        </div>
+        <router-view v-else v-slot="{ Component }">
+          <component :is="Component" :key="route.path + '::' + reloadKey" />
         </router-view>
       </main>
     </div>
@@ -169,7 +180,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onUnmounted, onErrorCaptured } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   HomeFilled,
@@ -198,7 +209,10 @@ import {
   Coin,
   SetUp,
   Odometer,
-  Picture
+  Picture,
+  WarningFilled,
+  Link,
+  TopRight
 } from '@element-plus/icons-vue'
 import { ElMessageBox } from 'element-plus'
 import { getInfo, logout } from '@/api/auth'
@@ -212,6 +226,9 @@ const HOME = '/home'
 const collapsed = ref(false)
 
 // ---- 菜单配置(数据驱动, 替代模板里手写的 el-menu-item/el-sub-menu) ----
+/** MinIO 控制台地址(MinIO Console 禁止 iframe 内嵌, 只能新标签页打开): 可用 .env 的 VITE_MIMO_URL 覆盖 */
+const MIMO_URL = import.meta.env.VITE_MIMO_URL || 'http://127.0.0.1:9001/login'
+
 const MENU = [
   { type: 'item', path: '/home', label: '首页', icon: HomeFilled },
   { type: 'item', path: '/chat', label: '对话助手', icon: ChatDotRound },
@@ -251,7 +268,9 @@ const MENU = [
       { path: '/user', label: '用户管理', icon: User, adminOnly: true },
       { path: '/model-manage', label: '模型管理', icon: Cpu, adminOnly: true },
       { path: '/llm-log', label: 'LLM 调用日志', icon: Odometer },
-      { path: '/api-doc', label: '接口文档', icon: Document }
+      { path: '/api-doc', label: '接口文档', icon: Document },
+      // MinIO Console 响应 X-Frame-Options: DENY, 无法内嵌, 只能新标签页打开
+      { path: '/mimo', label: 'MIMO 控制台', icon: Link, href: MIMO_URL }
     ]
   },
   {
@@ -271,6 +290,15 @@ function toggleGroup(m) {
 // 管理员可见性: adminOnly 子项仅管理员可见, 全部不可见时分组也不显示
 const groupChildren = (m) => m.children.filter((c) => !c.adminOnly || auth.isAdmin)
 const isGroupActive = (m) => groupChildren(m).some((c) => c.path === route.path)
+
+/** 菜单点击: 外链项新标签页打开(noopener 防 tabnabbing), 其余走路由跳转 */
+function onMenuClick(item) {
+  if (item.href) {
+    window.open(item.href, '_blank', 'noopener,noreferrer')
+    return
+  }
+  router.push(item.path)
+}
 
 // 路由变化时自动展开所在分组(首次进入页面也能定位到)
 watch(
@@ -307,6 +335,29 @@ watch(tabs, (v) => localStorage.setItem(TABS_STORAGE_KEY, JSON.stringify(v)), { 
 
 // 组件级刷新: key 变化只重渲染当前路由组件, 不整页 reload(会重置当前页状态, 符合刷新语义)
 const reloadKey = ref(0)
+
+// ---------- 页面渲染异常兜底 ----------
+/** 子孙组件渲染/生命周期抛错时展示错误与重试, 不再留一块空白内容区 */
+const renderError = ref('')
+
+onErrorCaptured((err) => {
+  renderError.value = String(err?.message || err || '未知错误')
+  console.error('[Layout] 页面渲染失败:', err)
+  return false // 阻止继续向上传播(全局 errorHandler 会重复提示)
+})
+
+// 路由变化自动清除上一次的错误态
+watch(
+  () => route.fullPath,
+  () => {
+    renderError.value = ''
+  }
+)
+
+function retryRender() {
+  renderError.value = ''
+  reloadKey.value++
+}
 
 // 右键菜单状态(Teleport 到 body, 用 clientX/clientY 定位)
 const ctx = reactive({ visible: false, x: 0, y: 0, path: '' })
@@ -564,6 +615,15 @@ onUnmounted(() => {
   transform: rotate(180deg);
 }
 
+/* 外部链接菜单项右上角标 */
+.menu-ext {
+  margin-left: auto;
+  width: 12px;
+  height: 12px;
+  font-size: 12px;
+  color: #a8abb2;
+}
+
 /* 次级菜单: 缩进 + 左侧细线, 强化层级 */
 .menu-sub .sub-row {
   padding-left: 42px;
@@ -745,18 +805,33 @@ onUnmounted(() => {
   padding: 16px;
 }
 
-.fade-transform-enter-active,
-.fade-transform-leave-active {
-  transition: all 0.3s;
+/* 页面渲染异常兜底 */
+.render-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 320px;
+  color: #606266;
 }
 
-.fade-transform-enter-from {
-  opacity: 0;
-  transform: translateX(-20px);
+.render-error-icon {
+  font-size: 40px;
+  color: #e6a23c;
 }
 
-.fade-transform-leave-to {
-  opacity: 0;
-  transform: translateX(20px);
+.render-error-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: #303133;
+}
+
+.render-error-msg {
+  font-size: 12px;
+  color: #909399;
+  max-width: 600px;
+  word-break: break-all;
+  text-align: center;
 }
 </style>

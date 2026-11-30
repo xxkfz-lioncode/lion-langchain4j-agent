@@ -1,23 +1,82 @@
 <template>
-  <div class="rag-manage-page">
+  <!-- 全页拖拽: 拖文件进页面任意位置显示蒙层, 松开即上传(zip 自动展开); 拖拽表格行移动库不触发(types 无 Files) -->
+  <div
+    class="rag-manage-page"
+    @dragenter="onDocDragEnter"
+    @dragover="onDocDragOver"
+    @dragleave="onDocDragLeave"
+    @drop="onDocDrop"
+  >
+    <div class="rag-layout">
+    <!-- 左侧库面板: 单层平铺的知识库集合(语雀/钉钉文档中心模式) -->
+    <aside class="collection-aside">
+      <div class="aside-head">
+        <span class="aside-title">知识库</span>
+        <el-button link type="primary" :icon="Plus" @click="openCreateCollection">新建</el-button>
+      </div>
+      <div
+        class="collection-item"
+        :class="{ active: currentCollectionId === null }"
+        @click="selectCollection(null)"
+      >
+        <span class="collection-name">全部文档</span>
+        <span class="collection-badge">{{ collectionStats.allDocumentCount }}</span>
+      </div>
+      <div
+        class="collection-item"
+        :class="{ active: currentCollectionId === 0, 'drop-active': dropTargetId === 0 && dragState.count > 0 }"
+        @click="selectCollection(0)"
+        @dragover.prevent="onDragOver(0)"
+        @drop.prevent="onDrop(0, $event)"
+      >
+        <span class="collection-ops" @click.stop>
+          <el-icon
+            class="op-icon"
+            title="导出该库全部文档(zip)"
+            @click="openExportDialog({ id: 0 })"
+          ><Download /></el-icon>
+        </span>
+        <span class="collection-name">默认知识库</span>
+        <span class="collection-badge">{{ collectionStats.defaultDocumentCount }}</span>
+      </div>
+      <div
+        v-for="c in collections"
+        :key="c.id"
+        class="collection-item"
+        :class="{ active: currentCollectionId === c.id, 'drop-active': dropTargetId === c.id && dragState.count > 0 }"
+        @click="selectCollection(c.id)"
+        @dragover.prevent="onDragOver(c.id)"
+        @drop.prevent="onDrop(c.id, $event)"
+      >
+        <span class="collection-name" :title="c.description || c.name">{{ c.name }}</span>
+        <span class="collection-ops" @click.stop>
+          <el-icon class="op-icon" title="导出该库全部文档(zip)" @click="openExportDialog(c)"><Download /></el-icon>
+          <el-icon class="op-icon" :title="'编辑'" @click="openEditCollection(c)"><Edit /></el-icon>
+          <el-icon class="op-icon danger" :title="'删除'" @click="handleDeleteCollection(c)"><Delete /></el-icon>
+        </span>
+        <span class="collection-badge">{{ c.documentCount ?? 0 }}</span>
+      </div>
+      <el-empty
+        v-if="!collections.length"
+        description="还没有自建知识库"
+        :image-size="60"
+      />
+      <div class="aside-tip">拖拽表格文档到库可直接移动；库仅做逻辑分组与检索范围限定，删除库时文档自动回落「默认知识库」，不影响向量。</div>
+    </aside>
+
     <div class="page-card">
       <!-- 顶部工具条: 上传 / 搜索 / 统计 / 刷新 -->
       <div class="toolbar">
         <div class="toolbar-left">
-          <el-upload
-            action="#"
-            :http-request="handleUpload"
-            :show-file-list="false"
-            :before-upload="beforeUpload"
-            accept=".txt,.md,.markdown,.pdf,.docx,.xlsx,.xls,.pptx"
-            multiple
-            :disabled="uploading"
+          <!-- 上传入口 → 弹窗: 先收集文件列表(预检)再统一上传 -->
+          <el-button
+            type="primary"
+            :icon="UploadFilled"
+            title="支持 PDF/DOCX/XLSX/XLS/MD/TXT(单个 ≤ 20MB), .zip 自动展开(≤ 50MB); 也可直接把文件拖进页面"
+            @click="openUploadDialog"
           >
-            <el-button type="primary" :icon="UploadFilled" :loading="uploading"
-                       title="支持 PDF / DOCX / XLSX / XLS / MD / TXT, 单个 ≤ 20MB">
-              上传文档
-            </el-button>
-          </el-upload>
+            上传文档
+          </el-button>
           <el-input
             v-model="keyword"
             class="search-input"
@@ -61,6 +120,20 @@
         <div class="toolbar-right">
           <span class="stat-chip" :title="'满足当前筛选条件的文档总数'">文档 {{ total }}</span>
           <span class="stat-chip">片段 {{ segments }}</span>
+          <!-- 列显示设置: 次要列默认收起, 勾选结果记在 localStorage -->
+          <el-dropdown trigger="click" :hide-on-click="false">
+            <el-button circle :icon="Setting" title="列显示设置" />
+            <template #dropdown>
+              <el-dropdown-menu class="col-menu">
+                <div class="col-menu-title">显示列</div>
+                <el-dropdown-item v-for="c in OPTIONAL_COLS" :key="c.key" class="col-menu-item">
+                  <el-checkbox v-model="visibleCols[c.key]" @change="saveVisibleCols">
+                    {{ c.label }}
+                  </el-checkbox>
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
           <el-button circle :icon="Refresh" :disabled="loadingDocs" @click="loadDocuments" />
         </div>
       </div>
@@ -87,6 +160,24 @@
           <el-button size="small" type="primary" @click="openParseDialog(selectionDocs)">
             解析所选
           </el-button>
+          <el-dropdown trigger="click" @command="(cid) => moveSelected(cid)">
+            <el-button size="small" type="warning" plain>
+              移动到库<el-icon class="el-icon--right"><ArrowDown /></el-icon>
+            </el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item :command="0">默认知识库</el-dropdown-item>
+                <el-dropdown-item
+                  v-for="c in collections"
+                  :key="c.id"
+                  :command="c.id"
+                  divided
+                >
+                  {{ c.name }}
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
           <el-button size="small" type="danger" plain @click="handleBatchDelete">
             删除所选
           </el-button>
@@ -100,29 +191,85 @@
         class="doc-table"
         @selection-change="onSelectionChange"
       >
-        <el-table-column type="selection" width="46" />
-        <!-- 展开行: 次要元数据(存储/摘要/切分参数/重试/错误详情), 避免主表格列过多 -->
-        <el-table-column type="expand" width="36">
+        <!-- 左侧固定列: 勾选/展开/编号/文档 是识别一行的必需信息, 横向滚动时常驻 -->
+        <el-table-column type="selection" width="46" fixed="left" />
+        <!-- 展开行: 分组概览卡(速览) + 「完整详情」抽屉入口, 取代原来的平铺六格 -->
+        <el-table-column type="expand" width="36" fixed="left">
           <template #default="{ row }">
-            <div class="doc-detail">
-              <div><span>存储方式</span>{{ row.storageType || '-' }}</div>
-              <div><span>内容摘要</span><code :title="row.fileHash">{{ row.hashShort }}</code></div>
-              <div><span>切分参数</span>{{ row.segmentSize ?? '-' }} 字 / 重叠 {{ row.overlapSize ?? '-' }} 字</div>
-              <div><span>解析触发次数</span>{{ row.retryCount ?? 0 }}</div>
-              <div><span>最近更新</span>{{ row.updateTimeText || '-' }}</div>
-              <div><span>错误原因</span>{{ row.errorMsg || '-' }}</div>
+            <div class="doc-detail-card">
+              <div class="dd-head">
+                <span class="dd-title">文档概览</span>
+                <el-tag size="small" :type="statusTagType(row)" effect="light" round>
+                  {{ statusText(row) }}
+                </el-tag>
+                <span class="dd-sub">
+                  编号 #{{ row.id }} · {{ row.sizeText }} · v{{ row.versionNo || 1 }} · {{ row.segmentCount ?? 0 }} 段
+                </span>
+                <el-button class="dd-more" link type="primary" size="small" @click="openDocDetail(row)">
+                  完整详情 →
+                </el-button>
+              </div>
+              <div class="dd-grid">
+                <div class="dd-group">
+                  <div class="dd-group-title">存储与指纹</div>
+                  <div class="dd-item"><span>存储方式</span><b>{{ row.storageType || '-' }}</b></div>
+                  <div class="dd-item">
+                    <span>SHA-256</span>
+                    <code class="dd-copy" :title="row.fileHash" @click="copyText(row.fileHash, '已复制 SHA-256')">
+                      {{ row.hashShort }}<el-icon><CopyDocument /></el-icon>
+                    </code>
+                  </div>
+                  <div class="dd-item"><span>存储路径</span><b :title="row.filePath">{{ row.filePath || '-' }}</b></div>
+                </div>
+                <div class="dd-group">
+                  <div class="dd-group-title">切分配置</div>
+                  <div class="dd-item"><span>切分方式</span><b :title="row.splitterTitle">{{ row.splitterText || '-' }}</b></div>
+                  <div class="dd-item">
+                    <span>参数</span><b>{{ row.segmentSize ?? '-' }} 字 / 重叠 {{ row.overlapSize ?? '-' }} 字</b>
+                  </div>
+                  <div v-if="row.splitterPattern" class="dd-item"><span>正则</span><code>{{ row.splitterPattern }}</code></div>
+                </div>
+                <div class="dd-group">
+                  <div class="dd-group-title">运行记录</div>
+                  <div class="dd-item"><span>解析触发</span><b>{{ row.retryCount ?? 0 }} 次</b></div>
+                  <div class="dd-item"><span>解析耗时</span><b>{{ row.durationText || '-' }}</b></div>
+                  <div class="dd-item"><span>最近更新</span><b>{{ row.updateTimeText || '-' }}</b></div>
+                </div>
+              </div>
+              <el-alert
+                v-if="row.errorMsg"
+                class="dd-error"
+                type="error"
+                :closable="false"
+                show-icon
+                :title="row.errorMsg"
+              />
+              <div class="dd-actions">
+                <el-button link size="small" :disabled="row.status !== 1" @click="openSegments(row)">查看片段</el-button>
+                <el-button link size="small" @click="openVersions(row)">版本历史</el-button>
+                <el-button v-if="row.filePath" link size="small" @click="openPreview(row)">预览原文</el-button>
+                <el-button v-if="row.filePath" link size="small" @click="handleDownload(row)">下载原文</el-button>
+              </div>
             </div>
           </template>
         </el-table-column>
         <!-- 编号列: 生产管理页惯例放第一列(rag_document 主键, 引用溯源/向量片段/日志排错都以它为键) -->
-        <el-table-column label="编号" width="80" align="center" prop="id" sortable>
+        <el-table-column label="编号" width="80" align="center" prop="id" sortable fixed="left">
           <template #default="{ row }">
             <span class="doc-id" :title="'文档编号(rag_document 主键 docId, 引用溯源/日志排错用)'">{{ row.id }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="文档" min-width="280">
+        <el-table-column label="文档" min-width="280" fixed="left">
           <template #default="{ row }">
-            <div class="doc-cell">
+            <!-- 拖拽把手: 拖到左侧库直接移动; 该行已勾选时 = 移动全部勾选文档(Notion/语雀惯例) -->
+            <div
+              class="doc-cell"
+              :class="{ dragging: dragState.docId === row.id }"
+              draggable="true"
+              title="拖拽到左侧知识库可移动文档; 若该行已勾选, 将移动全部勾选文档"
+              @dragstart="onRowDragStart(row, $event)"
+              @dragend="onRowDragEnd"
+            >
               <el-icon class="doc-icon" :class="'type-' + (row.fileType || 'txt')">
                 <Document />
               </el-icon>
@@ -131,6 +278,14 @@
                 <div v-if="row.splitterPattern" class="doc-sub">正则 {{ row.splitterPattern }}</div>
               </div>
             </div>
+          </template>
+        </el-table-column>
+        <!-- 所属库列: 「全部文档」视图下展示归属(库视图内不重复展示) -->
+        <el-table-column v-if="currentCollectionId === null" label="所属库" width="130">
+          <template #default="{ row }">
+            <el-tag size="small" effect="plain" :type="row.collectionId ? 'primary' : 'info'">
+              {{ row.collectionName || '默认知识库' }}
+            </el-tag>
           </template>
         </el-table-column>
         <el-table-column label="状态" width="120" align="center">
@@ -145,7 +300,8 @@
             <el-tag v-else type="success" effect="light" round>已解析</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="片段数" width="90" align="center" prop="segmentCount" sortable>
+        <!-- 以下为「列显示设置」可配置列: 次要字段默认收起, 需要时在工具条齿轮里勾选(本地记忆) -->
+        <el-table-column v-if="visibleCols.segmentCount" label="片段数" width="90" align="center" prop="segmentCount" sortable>
           <template #default="{ row }">
             <!-- 已解析: 片段数可点击打开片段抽屉; 其余显示 '-' -->
             <span
@@ -157,15 +313,15 @@
             <span v-else>-</span>
           </template>
         </el-table-column>
-        <el-table-column label="大小" width="100" align="center" prop="fileSize" sortable>
+        <el-table-column v-if="visibleCols.fileSize" label="大小" width="100" align="center" prop="fileSize" sortable>
           <template #default="{ row }">{{ row.sizeText }}</template>
         </el-table-column>
-        <el-table-column label="版本" width="72" align="center" prop="versionNo">
+        <el-table-column v-if="visibleCols.versionNo" label="版本" width="72" align="center" prop="versionNo">
           <template #default="{ row }">
             <el-tag size="small" effect="plain" round>v{{ row.versionNo || 1 }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="切分方式" width="150" align="center">
+        <el-table-column v-if="visibleCols.splitter" label="切分方式" width="150" align="center">
           <template #default="{ row }">
             <span v-if="row.splitterText" class="split-text" :title="row.splitterTitle">
               {{ row.splitterText }}
@@ -173,45 +329,47 @@
             <span v-else>-</span>
           </template>
         </el-table-column>
-        <el-table-column label="上传人" width="110" align="center" prop="uploadBy">
+        <el-table-column v-if="visibleCols.uploadBy" label="上传人" width="110" align="center" prop="uploadBy">
           <template #default="{ row }">{{ row.uploadBy || '-' }}</template>
         </el-table-column>
         <!-- prop 用原始 createTime(字典序即时间序); 展示走格式化的 timeText -->
-        <el-table-column label="上传时间" width="160" align="center" prop="createTime" sortable>
+        <el-table-column v-if="visibleCols.createTime" label="上传时间" width="160" align="center" prop="createTime" sortable>
           <template #default="{ row }">{{ row.timeText }}</template>
         </el-table-column>
-        <el-table-column label="解析时间" width="160" align="center" prop="parseTime" sortable>
+        <el-table-column v-if="visibleCols.parseTime" label="解析时间" width="160" align="center" prop="parseTime" sortable>
           <template #default="{ row }">{{ row.parseTimeText || '-' }}</template>
         </el-table-column>
-        <el-table-column label="解析耗时" width="105" align="center" prop="parseDurationMs" sortable>
+        <el-table-column v-if="visibleCols.parseDurationMs" label="解析耗时" width="105" align="center" prop="parseDurationMs" sortable>
           <template #default="{ row }">{{ row.durationText }}</template>
         </el-table-column>
-        <el-table-column label="最近操作" width="170" align="center">
+        <el-table-column v-if="visibleCols.recentOp" label="最近操作" width="170" align="center">
           <template #default="{ row }">
             <div>{{ row.updateBy || '-' }}</div>
             <div v-if="row.updateTimeText" class="cell-sub">{{ row.updateTimeText }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="290" fixed="right">
+        <!-- 操作列: 单个「更多」按钮, 鼠标移上去即展开下拉菜单(生产管理页惯例, 列宽 290→72) -->
+        <el-table-column label="操作" width="72" fixed="right" align="center">
           <template #default="{ row }">
-            <el-button v-if="row.filePath" link type="info" @click="openPreview(row)">
-              预览
-            </el-button>
-            <el-button link type="info" @click="openVersions(row)">版本</el-button>
-            <el-button
-              link
-              type="primary"
-              :disabled="row.status === 2"
-              @click="openParseDialog([row])"
+            <el-dropdown
+              trigger="hover"
+              placement="bottom-end"
+              @command="(cmd) => onRowCommand(cmd, row)"
             >
-              {{ row.status === 3 ? '重试解析' : row.status === 0 ? '解析' : '重新解析' }}
-            </el-button>
-            <el-button link type="danger" :disabled="row.status === 2" @click="handleDelete(row)">
-              删除
-            </el-button>
-            <el-button v-if="row.filePath" link @click="handleDownload(row)">
-              下载
-            </el-button>
+              <el-button class="row-more" link :icon="MoreFilled" title="鼠标移入展开更多操作" />
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="detail">文档详情</el-dropdown-item>
+                  <el-dropdown-item v-if="row.filePath" command="preview">预览</el-dropdown-item>
+                  <el-dropdown-item command="versions">版本历史</el-dropdown-item>
+                  <el-dropdown-item command="parse" :disabled="row.status === 2">
+                    {{ row.status === 3 ? '重试解析' : row.status === 0 ? '解析' : '重新解析' }}
+                  </el-dropdown-item>
+                  <el-dropdown-item v-if="row.filePath" command="download" divided>下载原文</el-dropdown-item>
+                  <el-dropdown-item command="delete" :disabled="row.status === 2" divided>删除</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </template>
         </el-table-column>
         <template #empty>
@@ -235,6 +393,7 @@
           @size-change="onSizeChange"
         />
       </div>
+    </div>
     </div>
 
     <!-- 解析弹窗: 切分参数在此选择(替代原来常驻左栏的表单) -->
@@ -405,15 +564,334 @@
       </el-table>
     </el-drawer>
 
+    <!-- 知识库编辑弹窗: 新建/重命名 + 库级默认切分配置(解析弹窗预填, 可空 = 跟随全局默认) -->
+    <el-dialog
+      v-model="collectionDialog.visible"
+      :title="collectionDialog.mode === 'create' ? '新建知识库' : '编辑知识库'"
+      width="480px"
+      :close-on-click-modal="false"
+    >
+      <el-form label-width="96px">
+        <el-form-item label="库名" required>
+          <el-input v-model="collectionForm.name" maxlength="64" placeholder="如: 产品手册库" />
+        </el-form-item>
+        <el-form-item label="描述">
+          <el-input
+            v-model="collectionForm.description"
+            maxlength="255"
+            placeholder="该库存放什么内容(可选)"
+          />
+        </el-form-item>
+        <el-form-item label="排序">
+          <el-input-number v-model="collectionForm.sortOrder" :min="0" :max="999" />
+          <span class="form-tip">数字小的显示在前面</span>
+        </el-form-item>
+        <el-divider content-position="left">默认解析配置(可空, 解析弹窗预填)</el-divider>
+        <el-form-item label="切分方式">
+          <el-select
+            v-model="collectionForm.splitterType"
+            clearable
+            placeholder="跟随全局默认"
+            style="width: 100%"
+          >
+            <el-option v-for="s in splitters" :key="s.code" :label="s.label" :value="s.code" />
+          </el-select>
+        </el-form-item>
+        <template v-if="collectionForm.splitterType">
+          <el-form-item label="块大小">
+            <el-input-number v-model="collectionForm.segmentSize" :min="50" :max="4000" />
+            <span class="form-tip">字符</span>
+          </el-form-item>
+          <el-form-item label="重叠">
+            <el-input-number v-model="collectionForm.overlapSize" :min="0" :max="2000" />
+            <span class="form-tip">字符</span>
+          </el-form-item>
+          <el-form-item v-if="collectionForm.splitterType === 'regex'" label="正则">
+            <el-input v-model="collectionForm.splitterPattern" placeholder="章节标题正则" />
+          </el-form-item>
+        </template>
+      </el-form>
+      <template #footer>
+        <el-button @click="collectionDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="savingCollection" @click="confirmCollectionDialog">
+          保存
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 知识库导出弹窗: 预览统计 + 可选内容 + 流式打包下载(大库打包期间浏览器保持加载, 不落临时盘) -->
+    <el-dialog
+      v-model="exportDialog.visible"
+      title="导出知识库"
+      width="500px"
+      :close-on-click-modal="false"
+    >
+      <div v-loading="exportDialog.loading" class="export-body">
+        <template v-if="exportDialog.preview">
+          <div class="export-lib">{{ exportDialog.preview.libName }}</div>
+          <div class="export-stats">
+            <div class="export-stat">
+              <span class="num">{{ exportDialog.preview.documentCount }}</span>
+              <span class="lbl">文档</span>
+            </div>
+            <div class="export-stat">
+              <span class="num">{{ exportDialog.preview.versionCount }}</span>
+              <span class="lbl">历史版本</span>
+            </div>
+            <div class="export-stat">
+              <span class="num">{{ formatSize(exportDialog.preview.totalBytes) }}</span>
+              <span class="lbl">原文合计</span>
+            </div>
+          </div>
+          <el-checkbox v-model="exportOptions.includeVersions">
+            包含历史版本原文({{ exportDialog.preview.versionCount }} 个)
+          </el-checkbox>
+          <div class="export-tip">
+            ZIP 内容: 库内全部文档原文(files/) + manifest.json(库与文档元数据清单)<template v-if="exportOptions.includeVersions"> + 历史版本原文(versions/)</template>。
+            导出不含向量数据; 个别文件读取失败会记入包内 errors.txt, 不影响其余文件。
+          </div>
+        </template>
+      </div>
+      <template #footer>
+        <el-button @click="exportDialog.visible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="exportDialog.downloading"
+          :disabled="!exportDialog.preview"
+          @click="confirmExport"
+        >
+          {{ exportDialog.downloading ? '打包中…' : '导出并下载' }}
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 上传弹窗: 先收集(拖/选入列表 + 预检标红) → 开始上传(圆环进度 + 行级状态) → 完成态 -->
+    <el-dialog
+      v-model="uploadDialog.visible"
+      title="上传文档"
+      width="580px"
+      :close-on-click-modal="false"
+    >
+      <div class="upload-panel">
+        <!-- 目标库在弹窗内确认: 默认取当前所在库, 可切换到其它库(不必先去左侧点选) -->
+        <div class="upload-target">
+          <span class="target-label">目标知识库</span>
+          <el-select
+            v-model="uploadDialog.targetCollectionId"
+            :disabled="uploadDialog.phase !== 'collect'"
+            style="width: 220px"
+            placeholder="选择知识库"
+          >
+            <el-option :value="0" label="默认知识库" />
+            <el-option v-for="c in collections" :key="c.id" :label="c.name" :value="c.id" />
+          </el-select>
+          <span class="target-tip">文档将归属该库, 上传后可在左侧拖拽移动</span>
+        </div>
+        <!-- 圆环进度: 上传中/完成态显示 -->
+        <div v-if="uploadDialog.phase !== 'collect'" class="upload-progress">
+          <el-progress
+            type="circle"
+            :percentage="uploadPercent"
+            :width="84"
+            :stroke-width="8"
+            :status="circleStatus"
+          >
+            <span class="circle-num">{{ doneCount }}/{{ validCount }}</span>
+          </el-progress>
+          <div class="progress-stats">
+            <span class="stat-ok">成功 <b>{{ successCount }}</b></span>
+            <span class="stat-fail">失败 <b>{{ failCount }}</b></span>
+            <span class="stat-over">覆盖更新 <b>{{ overwriteCount }}</b></span>
+          </div>
+        </div>
+        <!-- 收集区: 拖拽/点选文件(每文件触发一次 addUploadFile, 只入列不上传) -->
+        <el-upload
+          v-if="uploadDialog.phase === 'collect'"
+          drag
+          action="#"
+          :http-request="addUploadFile"
+          :show-file-list="false"
+          multiple
+        >
+          <el-icon class="dz-icon"><UploadFilled /></el-icon>
+          <div class="dz-title">将文件拖到此处, 或点击选择</div>
+          <div class="dz-sub">
+            支持 PDF / DOCX / XLSX / XLS / MD / TXT(单个 ≤ 20MB), .zip 自动展开入库(≤ 50MB); 可混合添加
+          </div>
+        </el-upload>
+        <!-- 文件列表 -->
+        <div v-if="uploadDialog.items.length" class="upload-list">
+          <div
+            v-for="(row, idx) in uploadDialog.items"
+            :key="row.id"
+            class="upload-row"
+            :class="{ invalid: !row.valid || row.status === 'fail' }"
+          >
+            <el-icon class="row-type"><Document /></el-icon>
+            <div class="row-info">
+              <div class="row-name" :title="row.file.name">{{ row.file.name }}</div>
+              <div v-if="row.reason || row.msg" class="row-msg">{{ row.reason || row.msg }}</div>
+            </div>
+            <span class="row-size">{{ formatSize(row.file.size) }}</span>
+            <el-tag size="small" :type="rowTagType(row)" effect="light" round>
+              {{ rowTagText(row) }}
+            </el-tag>
+            <el-icon
+              v-if="uploadDialog.phase === 'collect'"
+              class="row-remove"
+              title="移除"
+              @click="removeUploadRow(idx)"
+            ><Delete /></el-icon>
+            <el-icon v-else-if="row.status === 'uploading'" class="row-loading is-loading"><Loading /></el-icon>
+          </div>
+        </div>
+        <el-empty
+          v-else-if="uploadDialog.phase === 'collect'"
+          description="还没有添加文件"
+          :image-size="56"
+        />
+        <div v-if="uploadDialog.phase === 'collect' && invalidCount" class="upload-warn">
+          {{ invalidCount }} 个文件无效(格式/大小), 上传时将跳过
+        </div>
+      </div>
+      <template #footer>
+        <template v-if="uploadDialog.phase === 'collect'">
+          <el-button @click="closeUploadDialog">取消</el-button>
+          <el-button type="primary" :disabled="!validCount" @click="startUpload">
+            开始上传{{ validCount ? `(${validCount})` : '' }}
+          </el-button>
+        </template>
+        <template v-else>
+          <el-button @click="closeUploadDialog">
+            {{ uploadDialog.phase === 'uploading' ? '后台运行' : '完成' }}
+          </el-button>
+        </template>
+      </template>
+    </el-dialog>
+
+    <!-- 文档详情抽屉: 全量元数据(展开行是速览, 这里是完整档案) -->
+    <el-drawer v-model="detailDrawer.visible" title="文档详情" size="480px" append-to-body>
+      <template v-if="detailDrawer.doc">
+        <div class="detail-hero">
+          <el-icon class="detail-hero-icon"><Document /></el-icon>
+          <div class="detail-hero-main">
+            <div class="detail-hero-name" :title="detailDrawer.doc.fileName">
+              {{ detailDrawer.doc.fileName }}
+            </div>
+            <div class="detail-hero-sub">
+              编号 #{{ detailDrawer.doc.id }} · {{ detailDrawer.doc.sizeText }} · v{{ detailDrawer.doc.versionNo || 1 }}
+            </div>
+          </div>
+          <el-tag size="small" :type="statusTagType(detailDrawer.doc)" effect="light" round>
+            {{ statusText(detailDrawer.doc) }}
+          </el-tag>
+        </div>
+
+        <el-descriptions title="基本信息" :column="2" border size="small" class="detail-desc">
+          <el-descriptions-item label="文件类型">
+            {{ (detailDrawer.doc.fileType || '-').toUpperCase() }}
+          </el-descriptions-item>
+          <el-descriptions-item label="所属库">
+            {{ detailDrawer.doc.collectionName || '默认知识库' }}
+          </el-descriptions-item>
+          <el-descriptions-item label="上传人">{{ detailDrawer.doc.uploadBy || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="上传时间">{{ detailDrawer.doc.timeText || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="最近操作">{{ detailDrawer.doc.updateBy || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="最近更新">{{ detailDrawer.doc.updateTimeText || '-' }}</el-descriptions-item>
+        </el-descriptions>
+
+        <el-descriptions title="存储与指纹" :column="1" border size="small" class="detail-desc">
+          <el-descriptions-item label="存储方式">{{ detailDrawer.doc.storageType || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="SHA-256">
+            <code
+              class="detail-hash"
+              :title="detailDrawer.doc.fileHash"
+              @click="copyText(detailDrawer.doc.fileHash, '已复制 SHA-256')"
+            >{{ detailDrawer.doc.fileHash || '-' }}</code>
+          </el-descriptions-item>
+          <el-descriptions-item label="存储路径">{{ detailDrawer.doc.filePath || '-' }}</el-descriptions-item>
+        </el-descriptions>
+
+        <el-descriptions title="解析与切分" :column="2" border size="small" class="detail-desc">
+          <el-descriptions-item label="片段数">{{ detailDrawer.doc.segmentCount ?? 0 }} 段</el-descriptions-item>
+          <el-descriptions-item label="触发次数">{{ detailDrawer.doc.retryCount ?? 0 }} 次</el-descriptions-item>
+          <el-descriptions-item label="切分方式">{{ detailDrawer.doc.splitterText || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="切分参数">
+            {{ detailDrawer.doc.segmentSize ?? '-' }} 字 / 重叠 {{ detailDrawer.doc.overlapSize ?? '-' }} 字
+          </el-descriptions-item>
+          <el-descriptions-item label="正则">{{ detailDrawer.doc.splitterPattern || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="解析耗时">{{ detailDrawer.doc.durationText || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="解析时间">{{ detailDrawer.doc.parseTimeText || '-' }}</el-descriptions-item>
+        </el-descriptions>
+
+        <el-alert
+          v-if="detailDrawer.doc.errorMsg"
+          class="detail-error"
+          type="error"
+          :closable="false"
+          show-icon
+          title="解析失败原因"
+          :description="detailDrawer.doc.errorMsg"
+        />
+
+        <div class="detail-actions">
+          <el-button size="small" :disabled="detailDrawer.doc.status !== 1" @click="openSegments(detailDrawer.doc)">
+            查看片段
+          </el-button>
+          <el-button size="small" @click="openVersions(detailDrawer.doc)">版本历史</el-button>
+          <el-button v-if="detailDrawer.doc.filePath" size="small" @click="openPreview(detailDrawer.doc)">
+            预览原文
+          </el-button>
+          <el-button v-if="detailDrawer.doc.filePath" size="small" @click="handleDownload(detailDrawer.doc)">
+            下载原文
+          </el-button>
+          <el-button
+            size="small"
+            type="primary"
+            :disabled="detailDrawer.doc.status === 2"
+            @click="openParseDialog([detailDrawer.doc])"
+          >
+            {{ detailDrawer.doc.status === 3 ? '重试解析' : detailDrawer.doc.status === 0 ? '解析' : '重新解析' }}
+          </el-button>
+        </div>
+      </template>
+    </el-drawer>
+
     <!-- 片段明细抽屉: 查看切分结果(rag_segment), 支持搜索/复制/跳转向量库 -->
     <RagSegmentDrawer v-model="segDrawer.visible" :document="segDrawer.doc" />
+
+    <!-- 全页拖拽上传蒙层: 拖文件进页面时显示, 松开即上传(目标 = 当前所在库) -->
+    <div v-if="dragOverlay" class="drop-overlay">
+      <div class="drop-box">
+        <el-icon class="drop-icon"><UploadFilled /></el-icon>
+        <div class="drop-title">松开鼠标, 添加到上传列表</div>
+        <div class="drop-sub">
+          支持 PDF / DOCX / XLSX / XLS / MD / TXT(单个 ≤ 20MB), .zip 压缩包(≤ 50MB)自动展开入库
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
 <script setup>
 import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { UploadFilled, Document, Refresh, Search } from '@element-plus/icons-vue'
+import {
+  UploadFilled,
+  Document,
+  Refresh,
+  Search,
+  Plus,
+  Edit,
+  Delete,
+  ArrowDown,
+  Setting,
+  MoreFilled,
+  Download,
+  Loading,
+  CopyDocument
+} from '@element-plus/icons-vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { init as initPptxPreview } from 'pptx-preview'
@@ -421,6 +899,7 @@ import { renderAsync as renderDocxPreview } from 'docx-preview'
 import * as XLSX from 'xlsx'
 import {
   uploadRagFiles,
+  uploadRagArchive,
   parseRagDocument,
   getRagDocuments,
   deleteRagDocument,
@@ -429,17 +908,481 @@ import {
   getRagPreview,
   getRagVersions,
   downloadRagVersion,
-  getRagSplitters
+  getRagSplitters,
+  getRagCollections,
+  getRagCollectionStats,
+  createRagCollection,
+  updateRagCollection,
+  deleteRagCollection,
+  moveRagDocuments,
+  previewRagCollectionExport,
+  exportRagCollection
 } from '@/api/rag'
 import RagSegmentDrawer from '@/components/RagSegmentDrawer.vue'
 
+// ---------------- 表格列显示设置 ----------------
+
+/** 可配置的次要列; 核心列(勾选/展开/编号/文档/所属库/状态/操作)始终显示 */
+const OPTIONAL_COLS = [
+  { key: 'segmentCount', label: '片段数' },
+  { key: 'fileSize', label: '大小' },
+  { key: 'versionNo', label: '版本' },
+  { key: 'splitter', label: '切分方式' },
+  { key: 'uploadBy', label: '上传人' },
+  { key: 'createTime', label: '上传时间' },
+  { key: 'parseTime', label: '解析时间' },
+  { key: 'parseDurationMs', label: '解析耗时' },
+  { key: 'recentOp', label: '最近操作' }
+]
+const DEFAULT_VISIBLE_COLS = {
+  segmentCount: true,
+  fileSize: true,
+  versionNo: true,
+  splitter: false,
+  uploadBy: false,
+  createTime: false,
+  parseTime: false,
+  parseDurationMs: false,
+  recentOp: false
+}
+const COLS_STORAGE_KEY = 'rag-manage-visible-cols'
+
+/** 列显隐状态(localStorage 记忆; 配置损坏回退默认) */
+const visibleCols = ref({ ...DEFAULT_VISIBLE_COLS })
+try {
+  const saved = JSON.parse(localStorage.getItem(COLS_STORAGE_KEY) || '{}')
+  visibleCols.value = { ...DEFAULT_VISIBLE_COLS, ...saved }
+} catch (e) {
+  // 本地配置损坏, 用默认值
+}
+
+function saveVisibleCols() {
+  localStorage.setItem(COLS_STORAGE_KEY, JSON.stringify(visibleCols.value))
+}
+
+// ---------------- 文档详情(展开卡速览 + 抽屉完整档案) ----------------
+
+/** 详情抽屉状态: doc 为当前行快照(打开时冻结, 列表刷新不影响正在查看的内容) */
+const detailDrawer = ref({ visible: false, doc: null })
+
+function openDocDetail(row) {
+  detailDrawer.value = { visible: true, doc: { ...row } }
+}
+
+/** 状态文案/标签色(展开卡、抽屉共用, 与表格状态列语义一致) */
+function statusText(row) {
+  if (row.status === 0) return '待解析'
+  if (row.status === 2) return `解析中 ${row.progress ?? 0}%`
+  if (row.status === 3) return '解析失败'
+  return '已解析'
+}
+
+function statusTagType(row) {
+  if (row.status === 0) return 'warning'
+  if (row.status === 2) return 'primary'
+  if (row.status === 3) return 'danger'
+  return 'success'
+}
+
+/** 复制文本(http 环境无 clipboard API 时回退 execCommand) */
+async function copyText(text, tip = '已复制') {
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+  } catch (e) {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.style.position = 'fixed'
+    ta.style.opacity = '0'
+    document.body.appendChild(ta)
+    ta.select()
+    document.execCommand('copy')
+    document.body.removeChild(ta)
+  }
+  ElMessage.success(tip)
+}
+
+/** 操作列下拉分发: 悬停展开的菜单项统一走这里 */
+function onRowCommand(command, row) {
+  switch (command) {
+    case 'detail':
+      openDocDetail(row)
+      break
+    case 'preview':
+      openPreview(row)
+      break
+    case 'versions':
+      openVersions(row)
+      break
+    case 'parse':
+      openParseDialog([row])
+      break
+    case 'download':
+      handleDownload(row)
+      break
+    case 'delete':
+      handleDelete(row)
+      break
+  }
+}
+
 // ---------------- 数据 ----------------
+
+const route = useRoute()
+const router = useRouter()
 
 const files = ref([])
 const segments = ref(0)
 const keyword = ref('')
 const loadingDocs = ref(false)
-const uploading = ref(false)
+
+// ---------------- 知识库集合(库) ----------------
+
+/** 自建知识库列表(左侧面板; 0=默认知识库虚拟库不占记录, 前端固定渲染) */
+const collections = ref([])
+/** 当前库(null = 全部文档; 0 = 默认知识库; >0 = 指定库); 与 URL ?collectionId= 同步, 刷新不丢 */
+const currentCollectionId = ref(null)
+
+/**
+ * 面板汇总统计(后端实时 count): 「全部文档」「默认知识库」固定行 Badge 专用。
+ * 不能用列表分页的 total —— 它只代表「当前选中库 + 当前筛选」的结果数, 切到空库/搜索无结果时会变 0,
+ * 更不能用 total 减去各库之和推算默认库(同样被当前视图污染)。
+ */
+const collectionStats = ref({ allDocumentCount: 0, defaultDocumentCount: 0 })
+
+/** 库编辑弹窗: create / edit */
+const collectionDialog = ref({ visible: false, mode: 'create', id: null })
+const savingCollection = ref(false)
+const collectionForm = ref({
+  name: '',
+  description: '',
+  sortOrder: 0,
+  splitterType: null,
+  segmentSize: null,
+  overlapSize: null,
+  splitterPattern: ''
+})
+
+/** 拉取库列表 + 面板汇总统计(两个请求并行; 所有增删/移动/上传操作后统一调这里刷新 Badge) */
+async function loadCollections() {
+  try {
+    const [list, stats] = await Promise.all([getRagCollections(), getRagCollectionStats()])
+    collections.value = list || []
+    collectionStats.value = stats || { allDocumentCount: 0, defaultDocumentCount: 0 }
+  } catch (e) {
+    collections.value = []
+    // 统计失败时保留上次值, 避免网络抖动把 Badge 清零误导用户
+  }
+}
+
+/** 切换当前库: 回第 1 页重新拉取; URL 同步 ?collectionId=(刷新/回退不丢状态) */
+function selectCollection(id) {
+  currentCollectionId.value = id
+  page.value = 1
+  router.replace({
+    query: { ...route.query, collectionId: id === null ? undefined : String(id) }
+  })
+  loadDocuments()
+}
+
+/** 打开新建弹窗(清空表单) */
+function openCreateCollection() {
+  collectionDialog.value = { visible: true, mode: 'create', id: null }
+  collectionForm.value = {
+    name: '',
+    description: '',
+    sortOrder: 0,
+    splitterType: null,
+    segmentSize: null,
+    overlapSize: null,
+    splitterPattern: ''
+  }
+}
+
+/** 打开编辑弹窗(回填库信息) */
+function openEditCollection(c) {
+  collectionDialog.value = { visible: true, mode: 'edit', id: c.id }
+  collectionForm.value = {
+    name: c.name,
+    description: c.description || '',
+    sortOrder: c.sortOrder ?? 0,
+    splitterType: c.splitterType || null,
+    segmentSize: c.segmentSize ?? null,
+    overlapSize: c.overlapSize ?? null,
+    splitterPattern: c.splitterPattern || ''
+  }
+}
+
+/** 弹窗保存: 新建/编辑共用, 库名唯一校验在后端 */
+async function confirmCollectionDialog() {
+  const f = collectionForm.value
+  if (!f.name || !f.name.trim()) {
+    ElMessage.warning('请输入库名')
+    return
+  }
+  const payload = {
+    name: f.name.trim(),
+    description: f.description?.trim() || undefined,
+    sortOrder: f.sortOrder ?? 0,
+    splitterType: f.splitterType || undefined,
+    segmentSize: f.splitterType ? f.segmentSize : undefined,
+    overlapSize: f.splitterType ? f.overlapSize : undefined,
+    splitterPattern: f.splitterType === 'regex' ? f.splitterPattern?.trim() || undefined : undefined
+  }
+  savingCollection.value = true
+  try {
+    if (collectionDialog.value.mode === 'create') {
+      await createRagCollection(payload)
+      ElMessage.success(`知识库「${payload.name}」已创建`)
+    } else {
+      await updateRagCollection(collectionDialog.value.id, payload)
+      ElMessage.success('知识库已更新')
+    }
+    collectionDialog.value.visible = false
+    await loadCollections()
+    // 库名/配置变化影响列表展示(所属库列)与解析预填, 刷新文档列表
+    await loadDocuments(true)
+  } catch (e) {
+    // 错误提示由拦截器弹出(如重名)
+  } finally {
+    savingCollection.value = false
+  }
+}
+
+/** 删库(二次确认明示回落后果): 文档自动回落默认知识库, 向量不受影响 */
+async function handleDeleteCollection(c) {
+  const docCount = c.documentCount ?? 0
+  const tip = docCount
+    ? `该库有 ${docCount} 个文档, 删除后将移入「默认知识库」(文档与向量均不受影响)。`
+    : '该库为空, 删除后不影响任何文档。'
+  try {
+    await ElMessageBox.confirm(`确定删除知识库「${c.name}」吗? ${tip}`, '删除知识库', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      confirmButtonClass: 'el-button--danger'
+    })
+  } catch (e) {
+    return // 用户取消
+  }
+  try {
+    const moved = await deleteRagCollection(c.id)
+    ElMessage.success(
+      `知识库「${c.name}」已删除${moved > 0 ? `, ${moved} 个文档已移入默认知识库` : ''}`
+    )
+    // 若正停在被删的库视图, 切回全部文档
+    if (currentCollectionId.value === c.id) selectCollection(null)
+    await loadCollections()
+    await loadDocuments(true)
+  } catch (e) {
+    // 错误提示由拦截器弹出
+  }
+}
+
+/** 执行移动(拖拽 drop 与批量「移动到库」下拉共用): 一次请求, 成功后刷新列表与面板统计 */
+async function doMove(ids, collectionId) {
+  const targetName =
+    collectionId === 0
+      ? '默认知识库'
+      : collections.value.find((c) => c.id === collectionId)?.name || `库 ${collectionId}`
+  loadingDocs.value = true
+  try {
+    const moved = await moveRagDocuments(ids, collectionId)
+    ElMessage.success(`已移动 ${moved} 个文档到「${targetName}」`)
+    selection.value = []
+    await Promise.all([loadCollections(), refreshAfterChange()])
+  } catch (e) {
+    ElMessage.error('移动失败: ' + (e.message || '未知错误'))
+  } finally {
+    loadingDocs.value = false
+  }
+}
+
+/** 批量栏「移动到库」下拉入口 */
+async function moveSelected(collectionId) {
+  const targets = [...selectionDocs.value]
+  if (!targets.length) return
+  await doMove(
+    targets.map((f) => f.id),
+    collectionId
+  )
+}
+
+// ---------------- 拖拽移动到库 ----------------
+
+/**
+ * 拖拽状态: docId = 被拖行 id(行半透明), count = 随行移动的文档数(勾选联动);
+ * dropTargetId = 当前悬停的目标库(高亮)。dragleave 不清高亮, 由 dragend/drop 统一清,
+ * 避免移入库项子元素时的闪烁。
+ */
+const dragState = ref({ docId: null, count: 0 })
+const dropTargetId = ref(null)
+/** 拖拽会话内的文档 id 列表(dragstart 决定, drop 消费) */
+let dragIds = []
+
+/** 行拖拽开始: 该行已勾选 → 移动全部勾选文档(Notion/语雀惯例); 否则只移动该行 */
+function onRowDragStart(row, event) {
+  const ids = selectionDocs.value.some((f) => f.id === row.id)
+    ? selectionDocs.value.map((f) => f.id)
+    : [row.id]
+  dragIds = ids
+  dragState.value = { docId: row.id, count: ids.length }
+  dropTargetId.value = null
+  // Firefox 必须 setData 才会进入拖拽流程; effectAllowed=move 让目标显示"移动"光标
+  if (event.dataTransfer) {
+    event.dataTransfer.setData('text/plain', ids.join(','))
+    event.dataTransfer.effectAllowed = 'move'
+  }
+}
+
+/** 拖拽结束(无论是否成功放下): 清空全部拖拽状态 */
+function onRowDragEnd() {
+  dragState.value = { docId: null, count: 0 }
+  dropTargetId.value = null
+  dragIds = []
+}
+
+/** 悬停库高亮(仅拖拽进行中生效; dragover 需持续触发, Vue 的 .prevent 修饰符已自动阻止默认行为) */
+function onDragOver(collectionId) {
+  if (dragState.value.docId == null) return
+  dropTargetId.value = collectionId
+}
+
+/** 放下: 移动到目标库; 目标 = 当前所在库时无意义, 直接忽略 */
+async function onDrop(collectionId, event) {
+  event?.preventDefault?.()
+  const ids = [...dragIds]
+  const dragging = dragState.value.docId != null
+  onRowDragEnd()
+  if (!dragging || !ids.length) return
+  if (collectionId === currentCollectionId.value) {
+    ElMessage.info('所选文档已在该知识库中')
+    return
+  }
+  await doMove(ids, collectionId)
+}
+
+// ---------------- 全页拖拽上传 ----------------
+
+/** 蒙层显隐 + 拖入计数(子元素间移动会成对触发 enter/leave, 加减归零才收蒙层) */
+const dragOverlay = ref(false)
+let dragDepth = 0
+
+/** 拖拽入口: 仅系统文件拖入才显示蒙层(表格行拖拽移动库的 types 不含 Files; 上传弹窗开着时交给弹窗内拖拽区) */
+function onDocDragEnter(e) {
+  if (dragState.value.docId != null) return
+  if (uploadDialog.value.visible) return
+  if (detailDrawer.value.visible) return
+  if (![...(e.dataTransfer?.types || [])].includes('Files')) return
+  e.preventDefault()
+  dragDepth++
+  dragOverlay.value = true
+}
+
+/** 必须阻止 dragover 默认行为, 否则松手时浏览器直接打开文件 */
+function onDocDragOver(e) {
+  if (dragOverlay.value) e.preventDefault()
+}
+
+function onDocDragLeave() {
+  dragDepth = Math.max(dragDepth - 1, 0)
+  if (dragDepth === 0) dragOverlay.value = false
+}
+
+/** 松手: 打开上传弹窗并预填列表(先确认再上传, 与「上传文档」按钮同一体验) */
+function onDocDrop(e) {
+  e.preventDefault()
+  dragDepth = 0
+  dragOverlay.value = false
+  // 弹窗内拖拽区(el-upload)已自行处理, 冒泡到此会重复添加
+  if (e.target?.closest?.('.el-upload-dragger')) return
+  const files = [...(e.dataTransfer?.files || [])]
+  if (!files.length) return
+  if (uploadDialog.value.visible && uploadDialog.value.phase !== 'collect') {
+    ElMessage.warning(
+      uploadDialog.value.phase === 'uploading'
+        ? '正在上传中, 请等待完成后再添加'
+        : '本批已完成, 点「完成」后再添加新文件'
+    )
+    return
+  }
+  detailDrawer.value.visible = false
+  if (!uploadDialog.value.visible) openUploadDialog()
+  files.forEach((f) => addUploadFile({ file: f }))
+}
+
+// ---------------- 知识库导出(zip) ----------------
+
+/**
+ * 导出弹窗状态: preview 为 null 表示预览未就绪(v-loading);
+ * 预览接口同时是前置校验(空库/不存在/超上限), 失败即收起弹窗
+ */
+const exportDialog = ref({
+  visible: false,
+  collectionId: null,
+  loading: false,
+  downloading: false,
+  preview: null
+})
+const exportOptions = ref({ includeVersions: false })
+
+/** 打开导出弹窗: 拉预览统计(文档数/历史版本数/原文合计体积) */
+async function openExportDialog(c) {
+  exportDialog.value = {
+    visible: true,
+    collectionId: c.id,
+    loading: true,
+    downloading: false,
+    preview: null
+  }
+  exportOptions.value = { includeVersions: false }
+  try {
+    exportDialog.value.preview = await previewRagCollectionExport(c.id)
+  } catch (e) {
+    // 空库等业务错误: 拦截器已弹提示, 收起弹窗
+    exportDialog.value.visible = false
+  } finally {
+    exportDialog.value.loading = false
+  }
+}
+
+/** 确认导出: blob 流式下载 zip(打包可能较久, timeout=0), 成功后自动关闭弹窗 */
+async function confirmExport() {
+  const d = exportDialog.value
+  if (!d.preview || d.downloading) return
+  d.downloading = true
+  try {
+    const res = await exportRagCollection(d.collectionId, exportOptions.value)
+    const stamp = new Date().toISOString().slice(0, 10).replaceAll('-', '')
+    saveBlob(res.data, `${d.preview.libName}_导出_${stamp}.zip`)
+    ElMessage.success(`已导出「${d.preview.libName}」${d.preview.documentCount} 个文档`)
+    d.visible = false
+  } catch (e) {
+    // blob 错误响应: 后端 JSON 被包成 Blob, 解析出真实原因再提示
+    let msg = e.message || '未知错误'
+    if (e.response?.data instanceof Blob) {
+      try {
+        msg = JSON.parse(await e.response.data.text()).msg || msg
+      } catch (e2) {
+        // 非 JSON 错误体, 用默认信息
+      }
+    }
+    ElMessage.error('导出失败: ' + msg)
+  } finally {
+    d.downloading = false
+  }
+}
+
+/** blob → 浏览器保存(临时 URL + a.download) */
+function saveBlob(blob, fileName) {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = fileName
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
 
 /** 格式筛选选项(与上传白名单一致) */
 const FILE_TYPES = ['pdf', 'docx', 'pptx', 'xlsx', 'xls', 'md', 'txt']
@@ -574,65 +1517,199 @@ async function loadSplitters() {
 
 const MAX_SIZE = 20 * 1024 * 1024
 
-/** 上传前校验: 扩展名 + 大小(与后端保持一致, 尽早拦截) */
-function beforeUpload(file) {
-  const name = file.name || ''
-  const lower = name.toLowerCase()
-  const supported = /\.(txt|md|markdown|pdf|docx|xlsx|xls|pptx)$/.test(lower)
-  if (!supported) {
-    ElMessage.error('仅支持 .txt / .md / .markdown / .pdf / .docx / .xlsx / .xls / .pptx 格式的知识文档')
-    return false
+const MAX_ARCHIVE_SIZE = 50 * 1024 * 1024
+
+// ---------------- 上传弹窗(收集 → 上传 → 完成) ----------------
+
+/**
+ * 上传交互: 按钮/全页拖入 → 弹窗内先收集文件(预检, 无效项标红可删)
+ * → 点「开始上传」→ 圆环进度 + 行级状态实时回填 → 完成态。
+ * 普通文件聚合一次批量请求; zip 逐包解压(单包失败不影响其余)。
+ */
+
+/** 文件预检: 返回 { ok, reason }, 原因展示在列表行(不打断批量添加) */
+function checkUploadFile(file) {
+  const lower = (file.name || '').toLowerCase()
+  if (lower.endsWith('.zip')) {
+    if (file.size > MAX_ARCHIVE_SIZE) return { ok: false, reason: '压缩包超过 50MB' }
+    return { ok: true, reason: '' }
   }
-  if (file.size > MAX_SIZE) {
-    ElMessage.error('文件大小不能超过 20MB')
-    return false
+  if (!/\.(txt|md|markdown|pdf|docx|xlsx|xls|pptx)$/i.test(lower)) {
+    return { ok: false, reason: '不支持的格式(支持 pdf/docx/xlsx/xls/pptx/md/txt 或 zip)' }
   }
-  return true
+  if (file.size > MAX_SIZE) return { ok: false, reason: '超过 20MB' }
+  if (file.size === 0) return { ok: false, reason: '文件为空' }
+  return { ok: true, reason: '' }
 }
 
-/** 待聚合的上传队列 + 防抖定时器: el-upload 对多选的每个文件都会触发一次 http-request, 聚合成一次批量请求 */
-let pendingUploads = []
-let uploadTimer = null
+let uploadRowId = 0
 
-/** 自定义上传钩子: 文件先入队, 200ms 防抖后一次批量提交(仅保存, 不解析) */
-function handleUpload({ file, onSuccess, onError }) {
-  pendingUploads.push({ file, onSuccess, onError })
-  uploading.value = true
-  clearTimeout(uploadTimer)
-  uploadTimer = setTimeout(flushUploads, 200)
+/** 上传弹窗状态: phase = collect(收集) | uploading(上传中) | done(完成); targetCollectionId 在弹窗内确认 */
+const uploadDialog = ref({
+  visible: false,
+  phase: 'collect',
+  items: [],
+  targetCollectionId: 0
+})
+
+/** 当前视图对应的默认目标库(「全部文档」视图 → 默认知识库) */
+function defaultTargetCollectionId() {
+  return currentCollectionId.value ?? 0
 }
 
-/** 批量提交: 单文件失败在后端结果里以明细返回, 不影响其余文件 */
-async function flushUploads() {
-  const batch = pendingUploads.splice(0)
-  pendingUploads = []
-  if (!batch.length) {
-    uploading.value = false
-    return
-  }
-  try {
-    const res = await uploadRagFiles(batch.map((b) => b.file))
-    batch.forEach((b) => b.onSuccess(res))
-    await loadDocuments()
-    const overwrites = (res.items || []).filter((i) => i.overwritten)
-    let msg = `已上传 ${res.success} 个文档`
-    if (overwrites.length) {
-      msg += `, 其中 ${overwrites.length} 个覆盖更新(旧版本已归档)`
+function openUploadDialog() {
+  // 后台上传中再次打开可继续看进度; 其余情况重置(目标库默认当前所在库)
+  if (uploadDialog.value.phase !== 'uploading') {
+    uploadDialog.value = {
+      visible: true,
+      phase: 'collect',
+      items: [],
+      targetCollectionId: defaultTargetCollectionId()
     }
-    if (res.fail > 0) {
-      const detail = (res.failures || [])
-        .map((f) => `「${f.fileName}」${f.message}`)
-        .join('；')
-      ElMessage({ type: 'warning', duration: 8000,
-        message: `${msg}; ${res.fail} 个失败: ${detail}` })
+  }
+  uploadDialog.value.visible = true
+}
+
+/** 添加文件到列表(无效项也入列标红, 提交时跳过); 上传中/完成态不接受新文件 */
+function addUploadFile({ file }) {
+  if (uploadDialog.value.phase !== 'collect') return
+  const check = checkUploadFile(file)
+  uploadDialog.value.items.push({
+    id: ++uploadRowId,
+    file,
+    valid: check.ok,
+    reason: check.reason,
+    status: 'waiting', // waiting | uploading | success | fail
+    // zip 收集态就说明展开语义, 避免用户以为包本身会作为一个文档入库
+    msg: /\.zip$/i.test(file.name || '') ? '将自动展开包内白名单文档后入库' : '',
+    overwritten: false
+  })
+}
+
+function removeUploadRow(idx) {
+  uploadDialog.value.items.splice(idx, 1)
+}
+
+const validCount = computed(() => uploadDialog.value.items.filter((i) => i.valid).length)
+const invalidCount = computed(() => uploadDialog.value.items.length - validCount.value)
+const successCount = computed(() => uploadDialog.value.items.filter((i) => i.status === 'success').length)
+const failCount = computed(() => uploadDialog.value.items.filter((i) => i.status === 'fail').length)
+const doneCount = computed(() => successCount.value + failCount.value)
+const overwriteCount = computed(() =>
+  uploadDialog.value.items.reduce((s, i) => s + (i.overwritten ? 1 : 0), 0)
+)
+const uploadPercent = computed(() =>
+  validCount.value === 0 ? 0 : Math.round((doneCount.value / validCount.value) * 100)
+)
+const circleStatus = computed(() => {
+  if (uploadDialog.value.phase !== 'done') return undefined
+  return failCount.value === 0 ? 'success' : 'warning'
+})
+
+function rowTagType(row) {
+  if (!row.valid || row.status === 'fail') return 'danger'
+  if (row.status === 'success') return 'success'
+  if (row.status === 'uploading') return 'primary'
+  return 'info'
+}
+
+function rowTagText(row) {
+  if (!row.valid) return '无效'
+  if (row.status === 'uploading') return '上传中'
+  if (row.status === 'success') return '已上传'
+  if (row.status === 'fail') return '失败'
+  return '待上传'
+}
+
+/** 开始上传: 普通文件聚合一次批量请求, zip 逐包解压(并发互不影响); 全部结束转完成态并刷新 */
+async function startUpload() {
+  const dialog = uploadDialog.value
+  const rows = dialog.items.filter((i) => i.valid)
+  if (!rows.length || dialog.phase === 'uploading') return
+  dialog.phase = 'uploading'
+  // 目标库以弹窗内的选择为准(收集态可改, 开始上传后锁定)
+  const collectionId = dialog.targetCollectionId ?? 0
+  const zipRows = rows.filter((r) => /\.zip$/i.test(r.file.name || ''))
+  const fileRows = rows.filter((r) => !/\.zip$/i.test(r.file.name || ''))
+  const tasks = []
+  if (fileRows.length) {
+    fileRows.forEach((r) => (r.status = 'uploading'))
+    tasks.push(
+      uploadRagFiles(fileRows.map((r) => r.file), collectionId)
+        .then((res) => applyBatchResult(res, fileRows))
+        .catch((e) => fileRows.forEach((r) => setRowFail(r, e)))
+    )
+  }
+  for (const r of zipRows) {
+    r.status = 'uploading'
+    tasks.push(
+      uploadRagArchive(r.file, collectionId)
+        .then((res) => {
+          r.status = 'success'
+          r.msg = `展开入库 ${res.success} 个文档${res.fail ? `, 跳过 ${res.fail} 个` : ''}`
+          r.overwritten = (res.items || []).some((i) => i.overwritten)
+        })
+        .catch((e) => setRowFail(r, e))
+    )
+  }
+  await Promise.all(tasks)
+  dialog.phase = 'done'
+  await Promise.all([loadDocuments(), loadCollections()])
+  // 传到别的库时, 当前列表可能看不到新文档, 明确告知去向
+  if (currentCollectionId.value != null && currentCollectionId.value !== collectionId) {
+    ElMessage.info(`文档已上传到「${targetCollectionName(collectionId)}」, 可切换到该库查看`)
+  }
+}
+
+/** 目标库 id → 显示名 */
+function targetCollectionName(id) {
+  return id === 0
+    ? '默认知识库'
+    : collections.value.find((c) => c.id === id)?.name || `库 ${id}`
+}
+
+/** 批量上传结果回填行状态: 按 fileName 匹配(同名列按出现顺序消费, 对应同名覆盖更新链) */
+function applyBatchResult(res, rows) {
+  const items = [...(res.items || [])]
+  const failures = [...(res.failures || [])]
+  for (const row of rows) {
+    const okIdx = items.findIndex((it) => it.fileName === row.file.name)
+    if (okIdx >= 0) {
+      const it = items.splice(okIdx, 1)[0]
+      row.status = 'success'
+      if (it.overwritten) {
+        row.overwritten = true
+        row.msg = `同名覆盖更新(旧版本 v${it.archivedVersionNo ?? 1} 已归档)`
+      }
+      continue
+    }
+    const badIdx = failures.findIndex((f) => f.fileName === row.file.name)
+    if (badIdx >= 0) {
+      const f = failures.splice(badIdx, 1)[0]
+      row.status = 'fail'
+      row.msg = f.message
     } else {
-      ElMessage.success(msg)
+      row.status = 'fail'
+      row.msg = '未返回结果'
     }
-  } catch (e) {
-    batch.forEach((b) => b.onError(e))
-    ElMessage.error('批量上传失败: ' + (e.message || '未知错误'))
-  } finally {
-    uploading.value = false
+  }
+}
+
+function setRowFail(row, e) {
+  row.status = 'fail'
+  row.msg = e?.message || '上传失败'
+}
+
+/** 完成后关闭弹窗: 清空列表回到收集态(后台上传中的弹窗不重置, 重开可见进度) */
+function closeUploadDialog() {
+  uploadDialog.value.visible = false
+  if (uploadDialog.value.phase !== 'uploading') {
+    uploadDialog.value = {
+      visible: false,
+      phase: 'collect',
+      items: [],
+      targetCollectionId: defaultTargetCollectionId()
+    }
   }
 }
 
@@ -656,6 +1733,16 @@ function openParseDialog(targets) {
     return
   }
   parseDialog.value = { visible: true, targets: usable }
+  // 库级默认切分配置预填(仅对"首次解析"的文档生效; 已解析过沿用各自方案由用户确认)
+  const first = usable[0]
+  const lib = collections.value.find((c) => c.id === (first?.collectionId ?? 0) * 1)
+  if (lib?.splitterType && splitters.value.some((s) => s.code === lib.splitterType)) {
+    splitForm.value.type = lib.splitterType
+    splitForm.value.segmentSize = lib.segmentSize ?? null
+    splitForm.value.overlap = lib.overlapSize ?? null
+    splitForm.value.pattern = lib.splitterPattern || ''
+    advanced.value = lib.segmentSize != null
+  }
 }
 
 /** 弹窗确认: 逐个提交解析任务(触发即返回), 提交后启动轮询看进度 */
@@ -742,7 +1829,7 @@ async function handleDelete(f) {
   try {
     await deleteRagDocument(f.id)
     ElMessage.success(`「${f.fileName}」已删除`)
-    await refreshAfterChange()
+    await Promise.all([refreshAfterChange(), loadCollections()])
   } catch (e) {
     ElMessage.error('删除失败: ' + (e.message || '未知错误'))
   }
@@ -777,7 +1864,7 @@ async function handleBatchDelete() {
     ElMessage.error('批量删除失败: ' + (e.message || '未知错误'))
   } finally {
     loadingDocs.value = false
-    await refreshAfterChange()
+    await Promise.all([refreshAfterChange(), loadCollections()])
   }
 }
 
@@ -1077,6 +2164,7 @@ async function loadDocuments(silent = false) {
       keyword: norm(keyword.value.trim()) || undefined,
       status: norm(filters.value.status),
       fileType: norm(filters.value.fileType),
+      collectionId: norm(currentCollectionId.value),
       startDate: norm(filters.value.dateRange?.[0]),
       endDate: norm(filters.value.dateRange?.[1])
     })
@@ -1108,7 +2196,12 @@ onUnmounted(() => {
 })
 
 onMounted(async () => {
-  await loadSplitters()
+  // URL 带 ?collectionId= 时恢复库视图(刷新/分享链接不丢状态)
+  const qid = Number(route.query.collectionId)
+  if (!Number.isNaN(qid) && route.query.collectionId !== undefined) {
+    currentCollectionId.value = qid
+  }
+  await Promise.all([loadSplitters(), loadCollections()])
   await loadDocuments()
 })
 </script>
@@ -1120,8 +2213,125 @@ onMounted(async () => {
   flex-direction: column;
 }
 
+/* ---------- 主从布局: 左库面板 + 右文档区 ---------- */
+.rag-layout {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 14px;
+  align-items: stretch;
+}
+
+.collection-aside {
+  width: 232px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  border-radius: 10px;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.05);
+  padding: 12px 10px;
+  overflow-y: auto;
+}
+
+.aside-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 6px 8px;
+  border-bottom: 1px solid #f0f2f5;
+  margin-bottom: 6px;
+}
+
+.aside-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #303133;
+}
+
+.collection-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  color: #606266;
+  transition: background 0.15s;
+}
+
+.collection-item:hover {
+  background: #f5f7fa;
+}
+
+.collection-item.active {
+  background: #ecf5ff;
+  color: #409eff;
+  font-weight: 600;
+}
+
+.collection-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.collection-badge {
+  font-size: 12px;
+  color: #909399;
+  background: #f0f2f5;
+  border-radius: 9px;
+  padding: 0 7px;
+  line-height: 18px;
+  flex-shrink: 0;
+}
+
+.collection-item.active .collection-badge {
+  background: #d9ecff;
+  color: #409eff;
+}
+
+.collection-ops {
+  display: none;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.collection-item:hover .collection-ops {
+  display: inline-flex;
+}
+
+.op-icon {
+  font-size: 13px;
+  color: #909399;
+  padding: 2px;
+  border-radius: 3px;
+}
+
+.op-icon:hover {
+  color: #409eff;
+  background: #e6eefc;
+}
+
+.op-icon.danger:hover {
+  color: #f56c6c;
+  background: #fde9e9;
+}
+
+.aside-tip {
+  margin-top: auto;
+  padding: 10px 6px 2px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: #c0c4cc;
+}
+
 .page-card {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -1129,6 +2339,262 @@ onMounted(async () => {
   border-radius: 10px;
   box-shadow: 0 1px 6px rgba(0, 0, 0, 0.05);
   padding: 16px 20px;
+}
+
+.form-tip {
+  margin-left: 8px;
+  font-size: 12px;
+  color: #909399;
+}
+
+/* ---------- 知识库导出弹窗 ---------- */
+.export-body {
+  min-height: 120px;
+}
+
+.export-lib {
+  font-size: 15px;
+  font-weight: 600;
+  color: #303133;
+  margin-bottom: 12px;
+}
+
+.export-stats {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.export-stat {
+  flex: 1;
+  background: #f5f7fa;
+  border-radius: 8px;
+  padding: 10px 0;
+  text-align: center;
+}
+
+.export-stat .num {
+  display: block;
+  font-size: 18px;
+  font-weight: 600;
+  color: #409eff;
+}
+
+.export-stat .lbl {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: #909399;
+}
+
+.export-tip {
+  margin-top: 12px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: #909399;
+  background: #f5f7fa;
+  border-radius: 6px;
+  padding: 8px 12px;
+}
+
+/* ---------- 全页拖拽上传蒙层 ---------- */
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  background: rgba(64, 158, 255, 0.08);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none; /* 让 drop 事件落到根容器, 蒙层只做视觉 */
+}
+
+.drop-box {
+  border: 2px dashed #409eff;
+  border-radius: 14px;
+  background: #fff;
+  padding: 34px 48px;
+  text-align: center;
+  box-shadow: 0 8px 30px rgba(64, 158, 255, 0.25);
+}
+
+.drop-icon {
+  font-size: 44px;
+  color: #409eff;
+}
+
+.drop-title {
+  margin-top: 10px;
+  font-size: 16px;
+  font-weight: 600;
+  color: #303133;
+}
+
+.drop-sub {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #909399;
+}
+
+/* ---------- 上传弹窗 ---------- */
+.upload-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.upload-target {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.target-label {
+  font-size: 13px;
+  color: #606266;
+  flex-shrink: 0;
+}
+
+.target-tip {
+  font-size: 12px;
+  color: #909399;
+}
+
+.upload-progress {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  background: #f5f7fa;
+  border-radius: 10px;
+  padding: 12px 18px;
+}
+
+.circle-num {
+  font-size: 14px;
+  font-weight: 600;
+  color: #303133;
+}
+
+.progress-stats {
+  display: flex;
+  gap: 18px;
+  font-size: 13px;
+  color: #606266;
+}
+
+.progress-stats b {
+  font-size: 16px;
+}
+
+.stat-ok b {
+  color: #67c23a;
+}
+
+.stat-fail b {
+  color: #f56c6c;
+}
+
+.stat-over b {
+  color: #e6a23c;
+}
+
+.dz-icon {
+  font-size: 40px;
+  color: #c0c4cc;
+  margin-bottom: 6px;
+}
+
+.dz-title {
+  font-size: 14px;
+  color: #606266;
+}
+
+.dz-sub {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #909399;
+}
+
+.upload-list {
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid #ebeef5;
+  border-radius: 8px;
+}
+
+.upload-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid #f5f7fa;
+}
+
+.upload-row:last-child {
+  border-bottom: none;
+}
+
+.upload-row.invalid .row-name {
+  color: #f56c6c;
+}
+
+.row-type {
+  color: #909399;
+  flex-shrink: 0;
+}
+
+.row-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.row-name {
+  font-size: 13px;
+  color: #303133;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-msg {
+  font-size: 12px;
+  color: #909399;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.upload-row.invalid .row-msg {
+  color: #f56c6c;
+}
+
+.row-size {
+  font-size: 12px;
+  color: #909399;
+  flex-shrink: 0;
+}
+
+.row-remove {
+  color: #c0c4cc;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.row-remove:hover {
+  color: #f56c6c;
+}
+
+.row-loading {
+  color: #409eff;
+  flex-shrink: 0;
+}
+
+.upload-warn {
+  font-size: 12px;
+  color: #e6a23c;
 }
 
 /* ---------- 工具条 ---------- */
@@ -1161,26 +2627,181 @@ onMounted(async () => {
   color: #a8abb2;
   line-height: 1.4;
 }
-.doc-detail {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px 24px;
-  padding: 10px 24px 12px 92px;
-  font-size: 12px;
-  color: #303133;
+/* ---------- 展开行: 分组概览卡 ---------- */
+.doc-detail-card {
+  margin: 0 12px 4px 92px;
+  padding: 12px 16px;
+  border: 1px solid #e4e7ed;
+  border-radius: 8px;
   background: #fafcff;
 }
-.doc-detail > div {
+
+.dd-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.dd-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #303133;
+}
+
+.dd-sub {
+  font-size: 12px;
+  color: #909399;
+}
+
+.dd-more {
+  margin-left: auto;
+}
+
+.dd-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.dd-group {
+  background: #fff;
+  border: 1px solid #ebeef5;
+  border-radius: 6px;
+  padding: 8px 12px;
+  min-width: 0;
+}
+
+.dd-group-title {
+  font-size: 11px;
+  color: #909399;
+  border-bottom: 1px solid #f0f2f5;
+  padding-bottom: 5px;
+  margin-bottom: 6px;
+}
+
+.dd-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.9;
+  min-width: 0;
+}
+
+.dd-item > span {
+  flex: 0 0 66px;
+  color: #909399;
+}
+
+.dd-item > b,
+.dd-item > code {
+  font-weight: 500;
+  color: #303133;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.doc-detail span {
-  display: inline-block;
-  width: 96px;
-  color: #909399;
+
+.dd-item code,
+.detail-hash {
+  font-family: Consolas, Monaco, monospace;
 }
-.doc-detail code { font-family: Consolas, Monaco, monospace; }
+
+.dd-copy {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  color: #409eff;
+}
+
+.dd-copy:hover {
+  text-decoration: underline;
+}
+
+.dd-error {
+  margin-top: 10px;
+}
+
+.dd-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed #ebeef5;
+}
+
+/* ---------- 文档详情抽屉 ---------- */
+.detail-hero {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: #f5f7fa;
+  border-radius: 8px;
+  padding: 12px;
+  margin-bottom: 16px;
+}
+
+.detail-hero-icon {
+  font-size: 30px;
+  color: #409eff;
+  flex-shrink: 0;
+}
+
+.detail-hero-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.detail-hero-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: #303133;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail-hero-sub {
+  font-size: 12px;
+  color: #909399;
+  margin-top: 4px;
+}
+
+.detail-desc {
+  margin-bottom: 16px;
+}
+
+.detail-hash {
+  cursor: pointer;
+  color: #409eff;
+  word-break: break-all;
+}
+
+.detail-hash:hover {
+  text-decoration: underline;
+}
+
+.detail-error {
+  margin-bottom: 16px;
+}
+
+.detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid #ebeef5;
+}
+
+@media (max-width: 1200px) {
+  .dd-grid {
+    grid-template-columns: 1fr;
+  }
+}
 .version-current {
   margin-bottom: 14px;
   padding: 10px 14px;
@@ -1409,10 +3030,58 @@ onMounted(async () => {
   flex: 1;
 }
 
+/* 操作列「更多」按钮: 平时淡化, 鼠标移入行时加深(下拉菜单由 trigger=hover 自动展开) */
+.row-more {
+  opacity: 0.45;
+  transition: opacity 0.15s;
+}
+
+.doc-table :deep(.el-table__row:hover) .row-more,
+.doc-table :deep(.hover-row) .row-more {
+  opacity: 1;
+}
+
+/* 列显示设置下拉 */
+.col-menu {
+  min-width: 150px;
+  padding: 6px 12px;
+}
+
+.col-menu-title {
+  font-size: 12px;
+  color: #909399;
+  padding: 2px 0 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid #ebeef5;
+}
+
+.col-menu-item {
+  display: block;
+  padding: 2px 0;
+  cursor: pointer;
+}
+
 .doc-cell {
   display: flex;
   align-items: center;
   gap: 10px;
+  cursor: grab;
+  border-radius: 4px;
+}
+
+.doc-cell:active {
+  cursor: grabbing;
+}
+
+/* 被拖拽行半透明(视觉反馈: 正在被移动的是它) */
+.doc-cell.dragging {
+  opacity: 0.45;
+}
+
+/* 拖拽悬停的目标库: 内描边高亮(比变色更明确"放到这里") */
+.collection-item.drop-active {
+  box-shadow: inset 0 0 0 2px #409eff;
+  background: #ecf5ff;
 }
 
 .doc-icon {
