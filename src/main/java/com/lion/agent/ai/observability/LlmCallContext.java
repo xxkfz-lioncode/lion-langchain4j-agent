@@ -86,6 +86,19 @@ public final class LlmCallContext {
         }
     }
 
+    /**
+     * 系统任务链路开启上下文(无会话记忆, bizId 由业务自定义, 供 {@code ObservedChatModelFactory.callAudited} 使用)。
+     * <p>
+     * 适用场景: 后台解析任务、定时任务等非 HTTP 请求线程里的模型调用 ——
+     * 这些线程没有拦截器兜底清理, 调用方必须自行 {@link #clear()}(包装器的 finally 保证)。
+     *
+     * @param bizId  业务追踪id(「前缀:标识」格式, 如 vlm-caption:doc-12)
+     * @param userId 触发用户(系统任务为 null)
+     */
+    public static void beginSystem(String bizId, Long userId) {
+        HOLDER.set(new Context(userId, null, bizId));
+    }
+
     /** 仅清理当前线程的上下文(监听器 onResponse/onError 收尾时调用, 防止 reactor 线程池污染) */
     public static void clear() {
         HOLDER.remove();

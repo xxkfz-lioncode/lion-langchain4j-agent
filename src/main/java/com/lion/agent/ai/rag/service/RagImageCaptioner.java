@@ -2,6 +2,7 @@ package com.lion.agent.ai.rag.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.lion.agent.ai.observability.ObservedChatModelFactory;
 import com.lion.agent.ai.rag.mapper.RagImageMapper;
 import com.lion.agent.ai.rag.mapper.RagSegmentMapper;
 import com.lion.agent.ai.rag.pojo.entity.RagDocumentEntity;
@@ -20,15 +21,16 @@ import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.request.ChatRequest;
 import dev.langchain4j.model.embedding.EmbeddingModel;
-import dev.langchain4j.model.openai.OpenAiChatModel;
 import dev.langchain4j.store.embedding.EmbeddingStore;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.stream.Stream;
 
 /**
@@ -75,6 +77,7 @@ public class RagImageCaptioner {
                              EmbeddingModel embeddingModel,
                              EmbeddingStore<TextSegment> embeddingStore,
                              List<FileStorage> storageImpls,
+                             ObservedChatModelFactory observedModelFactory,
                              @Value("${lion.rag.storage-type:local}") String activeStorageType,
                              @Value("${lion.rag.vlm.enabled:true}") boolean enabled,
                              @Value("${lion.rag.vlm.model:qwen3-vl-plus}") String model,
@@ -90,17 +93,11 @@ public class RagImageCaptioner {
                 .collect(java.util.stream.Collectors.toMap(FileStorage::type, s -> s));
         FileStorage active = storages.get(activeStorageType);
         this.activeStorage = active != null ? active : storageImpls.get(0);
-        // 显式关闭 / 未配置密钥 → 不构建模型, 功能静默关闭(保持旧「留底」语义)
+        // 显式关闭 / 未配置密钥 → 不构建模型, 功能静默关闭(保持旧「留底」语义);
+        // 模型经可观测工厂构建: 自动挂 LoggingChatModelListener, 调用落 llm_call_log
         this.vlmChatModel = enabled && apiKey != null && !apiKey.isBlank()
-                ? OpenAiChatModel.builder()
-                .baseUrl(baseUrl)
-                .apiKey(apiKey)
-                .modelName(model)
-                .timeout(Duration.ofSeconds(timeoutSeconds))
-                .maxRetries(1)
-                .logRequests(true)
-                .logResponses(true)
-                .build()
+                ? observedModelFactory.create(new ObservedChatModelFactory.ModelSpec(
+                baseUrl, apiKey, model, Duration.ofSeconds(timeoutSeconds), 1, true, true))
                 : null;
         this.maxImagesPerDoc = maxImagesPerDoc;
         if (enabled && this.vlmChatModel == null) {
@@ -130,13 +127,17 @@ public class RagImageCaptioner {
                     entity.getFileName(), images.size(), maxImagesPerDoc, limit);
         }
         log.info("文档[{}]图片描述生成开始: {} 张", entity.getFileName(), limit);
+        // 任务级追踪 id: 该文档全部图片的 VLM 调用在 llm_call_log 里共享同一 bizId,
+        // 「LLM 调用日志」页按 bizId 可看到本次看图说话任务的逐图记录(模型/Token/耗时/成败)
+        String bizId = "vlm-caption:doc-" + entity.getId() + ":"
+                + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
         int seq = nextSeqBase(entity.getId());
         int ok = 0;
         for (int i = 0; i < limit; i++) {
             RagImageEntity img = images.get(i);
             try {
                 byte[] data = storageOfImage(img.getObjectKey()).load(img.getObjectKey());
-                String caption = describe(data, img.getMime());
+                String caption = describe(data, img.getMime(), bizId);
                 if (caption == null || caption.isBlank()) {
                     throw new IllegalStateException("VLM 返回空描述");
                 }
@@ -177,15 +178,21 @@ public class RagImageCaptioner {
         ragSegmentMapper.insert(row);
     }
 
-    /** 单图 VLM 调用: base64 图片 + 描述提示词 → 中文描述 */
-    private String describe(byte[] data, String mime) {
-        String base64 = java.util.Base64.getEncoder().encodeToString(data);
-        UserMessage message = UserMessage.from(
-                TextContent.from(CAPTION_PROMPT),
-                ImageContent.from(base64, mime == null || mime.isBlank() ? "image/png" : mime));
-        return vlmChatModel.chat(ChatRequest.builder()
-                .messages(List.of(message))
-                .build()).aiMessage().text();
+    /**
+     * 单图 VLM 调用: base64 图片 + 描述提示词 → 中文描述。
+     * 经 {@link ObservedChatModelFactory#callAudited} 登记审计上下文(userId 空 = 系统任务),
+     * 失败时异常继续向上抛(逐图兜底语义不变), 监听器 onError 会先落一条失败日志。
+     */
+    private String describe(byte[] data, String mime, String bizId) {
+        return ObservedChatModelFactory.callAudited(bizId, null, () -> {
+            String base64 = Base64.getEncoder().encodeToString(data);
+            UserMessage message = UserMessage.from(
+                    TextContent.from(CAPTION_PROMPT),
+                    ImageContent.from(base64, mime == null || mime.isBlank() ? "image/png" : mime));
+            return vlmChatModel.chat(ChatRequest.builder()
+                    .messages(List.of(message))
+                    .build()).aiMessage().text();
+        });
     }
 
     /** 按对象Key 在所有已注册存储实现中定位(rag_image 无 storage_type, 兼容 local/minio 历史数据) */
