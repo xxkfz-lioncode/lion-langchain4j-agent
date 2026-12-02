@@ -142,6 +142,14 @@
             <groupId>technology.tabula</groupId>
             <artifactId>tabula</artifactId>
             <version>1.0.5</version>
+            <exclusions>
+                <!-- tabula 传递引入 slf4j-simple, 与 Spring Boot 的 logback-classic 形成多 provider 冲突;
+                     SLF4J 只是日志门面, 去掉 simple 后由 logback 统一实现, 不影响 tabula 功能 -->
+                <exclusion>
+                    <groupId>org.slf4j</groupId>
+                    <artifactId>slf4j-simple</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
         <!-- Office 文档解析(Word/Excel): 结构化元素解析(DocxElementParser/XlsxElementParser)用 -->
         <dependency>
