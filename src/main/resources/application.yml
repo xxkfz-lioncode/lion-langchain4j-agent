@@ -289,6 +289,17 @@ lion:
     # 自带演示 server 暴露: echo / add / now
     filter-tool-names:
 
+    # ---- 服务健康巡检: 定时 ping(协议层, 零 token 零工具调用) + 失败自动重连自愈 ----
+    # 快巡检 ping 已建立的连接(发现僵尸连接); 慢巡检对全量启用服务做临时握手(短超时)。
+    # 巡检失败把 status 翻转为 down / persistent-down, 成功自动恢复 ok。
+    patrol:
+      enabled: true               # 总开关; false 时巡检不装配, 状态仅由手动测试驱动
+      fast-interval-seconds: 60   # 快巡检间隔(秒)
+      slow-interval-seconds: 300  # 慢巡检间隔(秒)
+      concurrency: 3              # 单轮探测并发(stdio 会拉子进程, 不宜过大)
+      failure-threshold: 3        # 连续失败 N 次 → persistent-down(持续异常)
+      probe-timeout-cap-seconds: 15  # 探测超时上限(秒), 不随业务超时放大
+
   # ---- 智能问数(Text-to-SQL) ----
   # 详细设计见 docs/text2sql-design.md; 此处为骨架默认值, 可按需覆盖
   text2sql:

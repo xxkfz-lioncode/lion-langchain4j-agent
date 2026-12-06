@@ -38,4 +38,7 @@ public interface McpServiceService {
 
     /** AI 生成调试用示例参数: 按工具 JSON Schema 让大模型产出一组语义合理、类型合法的业务数据 */
     Map<String, Object> sampleArgs(String toolName, String description, Map<String, Object> parameters);
+
+    /** 立即巡检: 同步探测一次(ping/临时握手), 结果落库并返回 { status, consecutiveFailures, error } */
+    Map<String, Object> patrolNow(Long id);
 }

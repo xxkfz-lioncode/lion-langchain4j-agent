@@ -131,6 +131,9 @@ export const toggleMcpService = (id) => request.post(`/api/mcp-services/${id}/to
 /** 连通测试: 临时握手 + 工具发现, 返回 { success, toolCount, durationMs, tools?, error? } */
 export const testMcpService = (id) => request.post(`/api/mcp-services/${id}/test`)
 
+/** 立即巡检: 同步探测一次(ping/临时握手), 返回 { status, consecutiveFailures, error }, 结果已落库 */
+export const patrolMcpService = (id) => request.post(`/api/mcp-services/${id}/patrol`)
+
 /** 工具列表(含完整 JSON Schema) */
 export const listMcpServiceTools = (id) => request.get(`/api/mcp-services/${id}/tools`)
 

@@ -13,6 +13,7 @@ import com.lion.agent.mcp.converter.McpServiceConverter;
 import com.lion.agent.mcp.dto.McpServiceDTO;
 import com.lion.agent.mcp.entity.McpServiceEntity;
 import com.lion.agent.mcp.mapper.McpServiceMapper;
+import com.lion.agent.mcp.patrol.McpHealthPatrolService;
 import com.lion.agent.mcp.registry.McpClientRegistry;
 import com.lion.agent.mcp.service.McpServiceService;
 import com.lion.agent.mcp.vo.McpServiceVO;
@@ -23,6 +24,7 @@ import dev.langchain4j.model.chat.request.ChatRequest;
 import jakarta.annotation.Resource;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -42,6 +44,8 @@ public class McpServiceServiceImpl implements McpServiceService {
     private final McpServiceMapper mapper;
     private final McpServiceConverter converter;
     private final McpClientRegistry registry;
+    /** 巡检服务: @ConditionalOnProperty 装配, 巡检总开关关闭时为 null, 用 Provider 安全获取 */
+    private final ObjectProvider<McpHealthPatrolService> patrolProvider;
 
     /**
      * 示例参数生成用的 LLM。用 @Resource 按 bean 名注入, 因为 Lombok 的
@@ -115,6 +119,8 @@ public class McpServiceServiceImpl implements McpServiceService {
         e.setStatus("untested");
         e.setToolCount(0);
         e.setEnabled(dto.getEnabled() == null ? 1 : dto.getEnabled());
+        e.setPatrolEnabled(dto.getPatrolEnabled() == null ? 1 : dto.getPatrolEnabled());
+        e.setConsecutiveFailures(0);
         e.setCreateBy(currentUserId());
         e.setCreateTime(LocalDateTime.now());
         e.setUpdateTime(e.getCreateTime());
@@ -134,11 +140,12 @@ public class McpServiceServiceImpl implements McpServiceService {
         e.setUpdateTime(LocalDateTime.now());
         validateConnectionConfig(e);
         mapper.updateById(e);
-        // 配置变了: 断开旧连接, 下次按新配置重连; 状态回到未测试
+        // 配置变了: 断开旧连接, 下次按新配置重连; 状态回到未测试并清零失败计数
         registry.invalidate(id);
         mapper.update(null, new LambdaUpdateWrapper<McpServiceEntity>()
                 .eq(McpServiceEntity::getId, id)
-                .set(McpServiceEntity::getStatus, "untested"));
+                .set(McpServiceEntity::getStatus, "untested")
+                .set(McpServiceEntity::getConsecutiveFailures, 0));
         log.info("[MCP服务] 更新成功: {}({})", e.getName(), e.getCode());
     }
 
@@ -155,10 +162,16 @@ public class McpServiceServiceImpl implements McpServiceService {
     public void toggle(Long id) {
         McpServiceEntity e = require(id);
         int next = e.getEnabled() != null && e.getEnabled() == 1 ? 0 : 1;
-        mapper.update(null, new LambdaUpdateWrapper<McpServiceEntity>()
+        LambdaUpdateWrapper<McpServiceEntity> uw = new LambdaUpdateWrapper<McpServiceEntity>()
                 .eq(McpServiceEntity::getId, id)
                 .set(McpServiceEntity::getEnabled, next)
-                .set(McpServiceEntity::getUpdateTime, LocalDateTime.now()));
+                .set(McpServiceEntity::getUpdateTime, LocalDateTime.now());
+        if (next == 1) {
+            // 重新启用: 旧巡检计数带病上岗没有意义, 状态回到未测试
+            uw.set(McpServiceEntity::getStatus, "untested")
+                    .set(McpServiceEntity::getConsecutiveFailures, 0);
+        }
+        mapper.update(null, uw);
         registry.invalidate(id);
         log.info("[MCP服务] {}({}) 已{}", e.getName(), e.getCode(), next == 1 ? "启用" : "停用");
     }
@@ -193,6 +206,16 @@ public class McpServiceServiceImpl implements McpServiceService {
             result.put("error", msg);
         }
         return result;
+    }
+
+    @Override
+    public Map<String, Object> patrolNow(Long id) {
+        McpServiceEntity e = require(id);
+        McpHealthPatrolService patrol = patrolProvider.getIfAvailable();
+        if (patrol == null) {
+            throw new BusinessException("健康巡检未启用(lion.mcp.patrol.enabled=false)");
+        }
+        return patrol.probeNow(e);
     }
 
     @Override
@@ -250,6 +273,9 @@ public class McpServiceServiceImpl implements McpServiceService {
         base.setUpdateTime(e.getUpdateTime());
         if (base.getEnabled() == null) {
             base.setEnabled(e.getEnabled() == null ? 1 : e.getEnabled());
+        }
+        if (base.getPatrolEnabled() == null) {
+            base.setPatrolEnabled(e.getPatrolEnabled() == null ? 1 : e.getPatrolEnabled());
         }
         base.setTimeoutSeconds(dto.getTimeoutSeconds() == null ? 60 : dto.getTimeoutSeconds());
         base.setCommand(dto.getCommand() == null || dto.getCommand().isEmpty()

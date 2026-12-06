@@ -82,8 +82,13 @@ public class McpClientRegistry {
 
     /** 临时握手测试: 不进缓存, 用完即关; 返回工具列表与耗时, 异常向上抛由 Service 落状态 */
     public TestResult test(McpServiceEntity e) {
+        return test(e, null);
+    }
+
+    /** 临时握手测试(可指定超时覆盖, 巡检探测用短超时): 不进缓存, 用完即关 */
+    public TestResult test(McpServiceEntity e, Integer timeoutOverride) {
         long start = System.currentTimeMillis();
-        McpTransport transport = buildTransport(e);
+        McpTransport transport = buildTransport(e, timeoutOverride);
         McpClient client = null;
         try {
             client = buildClient(e, transport);
@@ -94,6 +99,44 @@ public class McpClientRegistry {
                 closeQuietly(new Handle(client, transport));
             }
         }
+    }
+
+    // ==================== 健康巡检探测 ====================
+
+    /** 巡检探测结果 */
+    public record PingResult(Status status, String error) {
+        public enum Status { OK, FAIL, NO_HANDLE }
+    }
+
+    /**
+     * 对「已缓存」的客户端发 MCP 协议 ping(checkHealth), 不建新连接。
+     * 无缓存连接返回 NO_HANDLE —— 该服务还没被使用过, 可达性由慢巡检的临时握手兜底。
+     */
+    public PingResult pingCached(Long id) {
+        Handle h = handles.get(id);
+        if (h == null) {
+            return new PingResult(PingResult.Status.NO_HANDLE, null);
+        }
+        try {
+            h.client().checkHealth();
+            return new PingResult(PingResult.Status.OK, null);
+        } catch (Exception ex) {
+            return new PingResult(PingResult.Status.FAIL, rootMessage(ex));
+        }
+    }
+
+    /** 巡检自愈: 断开疑似死亡的连接并按当前配置重建 */
+    public McpClient rebuild(McpServiceEntity e) {
+        invalidate(e.getId());
+        return getOrCreate(e);
+    }
+
+    private static String rootMessage(Throwable t) {
+        Throwable cur = t;
+        while (cur.getCause() != null && cur.getCause() != cur) {
+            cur = cur.getCause();
+        }
+        return cur.getMessage() == null ? cur.getClass().getSimpleName() : cur.getMessage();
     }
 
     /** 已缓存客户端的工具列表(未连接则先连接) */
@@ -147,8 +190,14 @@ public class McpClientRegistry {
     }
 
     private McpTransport buildTransport(McpServiceEntity e) {
-        int timeout = e.getTimeoutSeconds() == null || e.getTimeoutSeconds() <= 0
-                ? 60 : e.getTimeoutSeconds();
+        return buildTransport(e, null);
+    }
+
+    private McpTransport buildTransport(McpServiceEntity e, Integer timeoutOverride) {
+        int timeout = timeoutOverride != null && timeoutOverride > 0
+                ? timeoutOverride
+                : (e.getTimeoutSeconds() == null || e.getTimeoutSeconds() <= 0
+                        ? 60 : e.getTimeoutSeconds());
         Map<String, String> headers = decryptHeaders(e.getHeadersCipher());
         switch (e.getTransport() == null ? "" : e.getTransport()) {
             case "http" -> {

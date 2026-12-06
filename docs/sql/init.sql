@@ -481,10 +481,13 @@ CREATE TABLE IF NOT EXISTS t_mcp_service (
   protocol_version VARCHAR(32)  NULL COMMENT 'MCP 协议版本(空=客户端默认)',
   timeout_seconds  INT          NOT NULL DEFAULT 60 COMMENT '连接/调用超时(秒)',
   enabled          TINYINT      NOT NULL DEFAULT 1 COMMENT '1 启用 / 0 停用',
-  status           VARCHAR(16)  NOT NULL DEFAULT 'untested' COMMENT '最近连通结果: untested/ok/fail',
+  status           VARCHAR(16)  NOT NULL DEFAULT 'untested' COMMENT '连通状态: untested/ok/fail(手动测试)/down(巡检失败)/persistent-down(连续失败≥阈值)',
   last_error       VARCHAR(500) NULL COMMENT '最近失败原因',
   tool_count       INT          NOT NULL DEFAULT 0 COMMENT '最近发现的工具数',
-  last_test_time   DATETIME     NULL COMMENT '最近测试时间',
+  last_test_time   DATETIME     NULL COMMENT '最近测试时间(手动)',
+  patrol_enabled   TINYINT      NOT NULL DEFAULT 1 COMMENT '健康巡检开关: 1 开 / 0 关',
+  consecutive_failures INT      NOT NULL DEFAULT 0 COMMENT '巡检连续失败次数',
+  last_patrol_time DATETIME     NULL COMMENT '最近巡检时间(系统定时)',
   remark           VARCHAR(255) NULL COMMENT '备注',
   create_by        BIGINT       NULL COMMENT '创建人',
   create_time      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -498,3 +501,7 @@ CREATE TABLE IF NOT EXISTS t_mcp_service (
 
 -- 存量库升级(若此前已建库, 手工执行本段):
 -- ALTER TABLE t_mcp_service ADD COLUMN protocol_version VARCHAR(32) NULL COMMENT 'MCP 协议版本';
+-- ALTER TABLE t_mcp_service
+--   ADD COLUMN patrol_enabled TINYINT NOT NULL DEFAULT 1 COMMENT '健康巡检开关: 1 开 / 0 关',
+--   ADD COLUMN consecutive_failures INT NOT NULL DEFAULT 0 COMMENT '巡检连续失败次数',
+--   ADD COLUMN last_patrol_time DATETIME NULL COMMENT '最近巡检时间(系统定时)';

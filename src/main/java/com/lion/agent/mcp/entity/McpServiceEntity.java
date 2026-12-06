@@ -63,7 +63,7 @@ public class McpServiceEntity {
     /** 1 启用 / 0 停用(停用即刻从对话工具集摘除) */
     private Integer enabled;
 
-    /** 最近连通结果: untested / ok / fail */
+    /** 最近连通结果: untested / ok / fail(手动测试失败) / down(巡检失败) / persistent-down(连续失败≥阈值) */
     private String status;
 
     /** 最近失败原因 */
@@ -72,8 +72,17 @@ public class McpServiceEntity {
     /** 最近一次发现的工具数 */
     private Integer toolCount;
 
-    /** 最近测试时间 */
+    /** 最近测试时间(手动) */
     private LocalDateTime lastTestTime;
+
+    /** 健康巡检开关: 1 开 / 0 关(stdio 子进程型服务可关闭) */
+    private Integer patrolEnabled;
+
+    /** 巡检连续失败次数(巡检成功即清零) */
+    private Integer consecutiveFailures;
+
+    /** 最近巡检时间(系统定时, 与手动测试分轨) */
+    private LocalDateTime lastPatrolTime;
 
     private String remark;
 

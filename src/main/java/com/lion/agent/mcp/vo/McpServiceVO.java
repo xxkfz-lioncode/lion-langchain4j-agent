@@ -32,6 +32,9 @@ public class McpServiceVO {
     private String lastError;
     private Integer toolCount;
     private LocalDateTime lastTestTime;
+    private Integer patrolEnabled;
+    private Integer consecutiveFailures;
+    private LocalDateTime lastPatrolTime;
     private String remark;
     private Long createBy;
     private LocalDateTime createTime;

@@ -55,6 +55,9 @@ public class McpServiceDTO {
 
     private Integer enabled;
 
+    /** 健康巡检开关(默认开) */
+    private Integer patrolEnabled;
+
     @Size(max = 255, message = "备注最长 255 字")
     private String remark;
 }

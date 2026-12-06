@@ -106,6 +106,13 @@ public class McpServiceController {
     }
 
     @SaCheckRole("admin")
+    @Operation(summary = "立即巡检", description = "同步探测一次(ping/临时握手), 结果落库并返回健康状态")
+    @PostMapping("/{id}/patrol")
+    public R<Map<String, Object>> patrol(@PathVariable Long id) {
+        return R.ok(service.patrolNow(id));
+    }
+
+    @SaCheckRole("admin")
     @Operation(summary = "直调工具", description = "调试用: 传入工具名与参数对象, 返回执行结果文本")
     @PostMapping("/{id}/tools/{name}/call")
     public R<String> callTool(@PathVariable Long id, @PathVariable String name,

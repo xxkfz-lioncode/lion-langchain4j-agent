@@ -53,8 +53,8 @@
     <div class="workspace">
       <aside class="side-panel">
         <div class="side-head">
-          <span>MCP 分类</span>
-          <el-icon><Operation /></el-icon>
+          <span>服务分类</span>
+          <button v-if="activeCategory" class="side-reset" @click="clearFilter('category')">重置</button>
         </div>
         <ul class="cat-list">
           <li
@@ -71,20 +71,47 @@
 
         <div class="side-divider"></div>
 
-        <div class="side-head"><span>连接状态</span></div>
-        <div class="filter-grid">
+        <div class="side-head">
+          <span>连接状态</span>
+          <button v-if="statusFilter" class="side-reset" @click="clearFilter('status')">重置</button>
+        </div>
+
+        <!-- 主状态: 带语义色点与实时计数, 与上方分类栏保持一致的选中样式 -->
+        <div class="status-list">
           <button
-            v-for="o in statusOptions"
+            v-for="o in primaryStatusOptions"
             :key="o.value"
-            :class="['filter-chip', { active: statusFilter === o.value }]"
+            :class="['status-item', { active: statusFilter === o.value, empty: statusCount(o.value) === 0 && o.value !== '' }]"
+            :title="o.hint || o.label"
             @click="setStatus(o.value)"
-          >{{ o.label }}</button>
+          >
+            <span class="status-dot" :class="o.dot"></span>
+            <span class="status-name">{{ o.label }}</span>
+            <span class="status-count">{{ statusCount(o.value) }}</span>
+          </button>
+        </div>
+
+        <!-- 异常细分: 三个来源不同的异常收敛成一组, 避免平铺时语义混淆 -->
+        <div class="status-group-head">
+          <span>异常细分</span><span class="group-hint">巡检自动判定</span>
+        </div>
+        <div class="status-list">
+          <button
+            v-for="o in problemStatusOptions"
+            :key="o.value"
+            :class="['status-item', { active: statusFilter === o.value, empty: statusCount(o.value) === 0 }]"
+            :title="o.hint || o.label"
+            @click="setStatus(o.value)"
+          >
+            <span class="status-dot" :class="o.dot"></span>
+            <span class="status-name">{{ o.label }}</span>
+            <span class="status-count">{{ statusCount(o.value) }}</span>
+          </button>
         </div>
 
         <div class="side-note">
-          <div class="note-icon"><el-icon><Connection /></el-icon></div>
-          <b>动态生效</b>
-          <p>启用的服务在每次对话时聚合进工具集；停用即刻摘除，无需重启应用。</p>
+          <el-icon><Connection /></el-icon>
+          <span>启停服务实时生效，无需重启应用</span>
         </div>
       </aside>
 
@@ -150,6 +177,7 @@
                   <template #dropdown>
                     <el-dropdown-menu>
                       <el-dropdown-item command="test" :icon="Connection">连通测试</el-dropdown-item>
+                      <el-dropdown-item command="patrol" :icon="Warning">立即巡检</el-dropdown-item>
                       <el-dropdown-item command="edit" :icon="EditPen">编辑</el-dropdown-item>
                       <el-dropdown-item command="toggle" :icon="SwitchButton">{{ s.enabled === 1 ? '停用' : '启用' }}</el-dropdown-item>
                       <el-dropdown-item command="delete" :icon="Delete" divided>删除</el-dropdown-item>
@@ -163,12 +191,13 @@
               <div class="svc-tags">
                 <span class="tag">{{ s.category || '其他' }}</span>
                 <span class="tag ghost">{{ transportLabel(s.transport) }}</span>
-                <span class="status-pill" :class="statusClass(s)"><i></i>{{ statusText(s) }}</span>
+                <span v-if="s.consecutiveFailures > 0" class="fail-count">失败 {{ s.consecutiveFailures }} 次</span>
+                <span class="status-pill" :class="statusClass(s)" :title="s.lastError || ''"><i></i>{{ statusText(s) }}</span>
               </div>
 
               <div class="card-foot">
                 <span><el-icon><Tools /></el-icon> {{ s.toolCount ?? 0 }} 个工具</span>
-                <span>{{ s.lastTestTime ? formatTime(s.lastTestTime) : '尚未测试' }}</span>
+                <span>{{ s.lastPatrolTime ? `巡检 ${formatTime(s.lastPatrolTime)}` : (s.lastTestTime ? `测试 ${formatTime(s.lastTestTime)}` : '尚未测试') }}</span>
               </div>
             </article>
           </div>
@@ -319,6 +348,7 @@
         </div>
         <div class="detail-actions">
           <el-button size="small" :icon="Connection" :loading="testing" @click="testOne(current)">连通测试</el-button>
+          <el-button v-if="isAdmin" size="small" :icon="Warning" :loading="patrolling" @click="patrolOne(current)">立即巡检</el-button>
           <el-button v-if="isAdmin" size="small" :icon="EditPen" @click="openForm(current)">编辑</el-button>
           <el-button v-if="isAdmin" size="small" :icon="SwitchButton" @click="toggleOne(current)">
             {{ current.enabled === 1 ? '停用' : '启用' }}
@@ -334,6 +364,9 @@
               <el-descriptions-item label="地址/命令">{{ current.transport === 'stdio' ? (current.command || []).join(' ') : (current.url || '-') }}</el-descriptions-item>
               <el-descriptions-item label="工具数">{{ current.toolCount ?? 0 }}</el-descriptions-item>
               <el-descriptions-item label="最近测试">{{ current.lastTestTime ? formatTime(current.lastTestTime) : '尚未测试' }}</el-descriptions-item>
+              <el-descriptions-item label="巡检开关">{{ current.patrolEnabled === 0 ? '已关闭' : '开启中' }}</el-descriptions-item>
+              <el-descriptions-item label="最近巡检">{{ current.lastPatrolTime ? formatTime(current.lastPatrolTime) : '尚未巡检' }}</el-descriptions-item>
+              <el-descriptions-item label="连续失败">{{ current.consecutiveFailures ?? 0 }} 次</el-descriptions-item>
               <el-descriptions-item label="请求头" :span="2">
                 <span v-if="!current.headers || !Object.keys(current.headers).length">无</span>
                 <el-tag v-for="(v, k) in current.headers" :key="k" size="small" effect="plain" class="head-tag">{{ k }}: {{ v }}</el-tag>
@@ -501,13 +534,13 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Search, Plus, Grid, List, MoreFilled, Refresh, Connection, Tools, Box,
   Delete, EditPen, SwitchButton, DocumentCopy, Document, Link, Operation,
-  MagicStick, Coin, DataLine, SetUp, Cpu, CircleCheck, Warning, ArrowRight
+  MagicStick, Coin, DataLine, SetUp, Cpu, CircleCheck, Warning, ArrowRight, Compass
 } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import {
   listMcpServices, listMcpCategories, createMcpService, updateMcpService,
   deleteMcpService, toggleMcpService, testMcpService,
-  listMcpServiceTools, callMcpServiceTool, generateSampleArgs
+  listMcpServiceTools, callMcpServiceTool, generateSampleArgs, patrolMcpService
 } from '@/api/mcp'
 
 const auth = useAuthStore()
@@ -526,24 +559,37 @@ const viewMode = ref('grid')
 const loading = ref(false)
 let searchTimer = null
 
-const statusOptions = [
-  { value: '', label: '全部' },
-  { value: 'ok', label: '正常' },
-  { value: 'fail', label: '异常' },
-  { value: 'untested', label: '未测试' }
+/** 主状态: 全部 / 正常 / 未测试 */
+const primaryStatusOptions = [
+  { value: '', label: '全部状态', dot: 'all' },
+  { value: 'ok', label: '正常', dot: 'ok', hint: '连通测试或定时巡检通过' },
+  { value: 'untested', label: '未测试', dot: 'idle', hint: '尚未做过连通测试' }
 ]
+/** 异常细分: 来源不同, 收敛成一组展示 */
+const problemStatusOptions = [
+  { value: 'fail', label: '连接异常', dot: 'fail', hint: '手动连通测试失败' },
+  { value: 'down', label: '巡检异常', dot: 'down', hint: '定时 ping 失败或临时握手失败' },
+  { value: 'persistent-down', label: '持续异常', dot: 'persistent', hint: '巡检连续失败达到阈值' }
+]
+const statusOptions = [...primaryStatusOptions, ...problemStatusOptions]
+const statusCounts = ref({})
+const allTotal = ref(0)
+/** 各状态计数基于不带筛选的全量快照, 切换筛选时数字保持稳定 */
+function statusCount(v) {
+  return v ? (statusCounts.value[v] || 0) : allTotal.value
+}
 const hasFilter = computed(() => !!(keyword.value || activeCategory.value || statusFilter.value))
 const statusLabel = computed(() => statusOptions.find((o) => o.value === statusFilter.value)?.label || '')
 const stats = computed(() => ({
   total: total.value,
   enabled: services.value.filter((s) => s.enabled === 1).length,
   tools: services.value.reduce((n, s) => n + (s.toolCount || 0), 0),
-  failed: services.value.filter((s) => s.status === 'fail').length
+  failed: services.value.filter((s) => ['fail', 'down', 'persistent-down'].includes(s.status)).length
 }))
 
 const categoryOptions = ['信息检索', '内容生成', '金融服务', '信息核验', '物流交通', '生活消费', '开发工具', '其他']
 const CAT_ICONS = {
-  '信息检索': Search, '内容生成': MagicStick, '金融服务': Coin, '信息核验': Operation,
+  '信息检索': Compass, '内容生成': MagicStick, '金融服务': Coin, '信息核验': Operation,
   '物流交通': Link, '生活消费': DataLine, '开发工具': Cpu, '其他': SetUp
 }
 const catIcon = (name) => CAT_ICONS[name] || Tools
@@ -553,7 +599,7 @@ const catIcon = (name) => CAT_ICONS[name] || Tools
 async function load() {
   loading.value = true
   try {
-    const [listRes, catRes] = await Promise.all([
+    const [listRes, catRes, allRes] = await Promise.all([
       listMcpServices({
         keyword: keyword.value || undefined,
         category: activeCategory.value || undefined,
@@ -561,11 +607,20 @@ async function load() {
         page: page.value,
         size
       }),
-      listMcpCategories()
+      listMcpCategories(),
+      // 全量快照: 只用于左侧状态栏计数, 不受当前筛选影响
+      listMcpServices({ page: 1, size: 200 })
     ])
     services.value = listRes.records || []
     total.value = listRes.total || 0
     categories.value = catRes || [{ name: '全部', count: 0 }]
+    const counts = {}
+    for (const s of (allRes.records || [])) {
+      const k = s.status || 'untested'
+      counts[k] = (counts[k] || 0) + 1
+    }
+    statusCounts.value = counts
+    allTotal.value = allRes.total || (allRes.records || []).length
   } catch (e) {
     ElMessage.error('加载 MCP 服务失败: ' + (e.message || '未知错误'))
   } finally {
@@ -610,11 +665,15 @@ const transportLabel = (t) => ({ http: 'Streamable HTTP', stdio: 'stdio', websoc
 
 function statusText(s) {
   if (s.enabled !== 1) return '已停用'
-  return { ok: '连接正常', fail: '连接异常', untested: '未测试' }[s.status] || '未测试'
+  return {
+    ok: '连接正常', fail: '连接异常', down: '巡检异常',
+    'persistent-down': '持续异常', untested: '未测试'
+  }[s.status] || '未测试'
 }
 function statusClass(s) {
   if (s.enabled !== 1) return 'off'
-  return { ok: 'ok', fail: 'fail' }[s.status] || 'untested'
+  if (s.status === 'persistent-down') return 'persistent'
+  return { ok: 'ok', fail: 'fail', down: 'fail' }[s.status] || 'untested'
 }
 function iconStyle(s) {
   return { background: s.iconColor || gradientOf(s.code || s.name || '') }
@@ -802,8 +861,26 @@ async function deleteOne(s) {
   }
 }
 
+const patrolling = ref(false)
+
+/** 立即巡检: 同步探测一次并刷新列表与详情 */
+async function patrolOne(s) {
+  patrolling.value = true
+  try {
+    const r = await patrolMcpService(s.id)
+    if (current.value && current.value.id === s.id) Object.assign(current.value, r)
+    await load()
+    ElMessage.success(r.status === 'ok' ? '巡检通过，服务健康' : `巡检异常：${r.error || '未知原因'}`)
+  } catch (e) {
+    ElMessage.error('巡检失败: ' + (e.message || '未知错误'))
+  } finally {
+    patrolling.value = false
+  }
+}
+
 function handleCommand(cmd, s) {
   if (cmd === 'test') testOne(s)
+  else if (cmd === 'patrol') patrolOne(s)
   else if (cmd === 'edit') openForm(s)
   else if (cmd === 'toggle') toggleOne(s)
   else if (cmd === 'delete') deleteOne(s)
@@ -1283,29 +1360,52 @@ onMounted(load)
   background: #f2f4f9; border-radius: 6px; padding: 2px 7px; min-width: 22px; text-align: center;
 }
 .cat-list li.active .cat-count { color: var(--brand); background: #e0e6ff; }
-.side-divider { height: 1px; background: var(--line); margin: 20px 6px 16px; }
-.filter-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 0 6px; }
-.filter-chip {
-  height: 34px; border: 1px solid var(--line); border-radius: 8px;
-  background: #fafbfe; color: #6b7488; font-size: 12.5px; cursor: pointer;
-  transition: all .15s;
+.side-divider { height: 1px; background: var(--line); margin: 18px 6px 14px; }
+.side-reset {
+  border: 0; background: transparent; color: var(--brand); font-size: 11.5px;
+  padding: 3px 5px; border-radius: 5px; cursor: pointer;
 }
-.filter-chip:hover { border-color: #c7cdff; color: var(--brand); }
-.filter-chip.active {
-  background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 600;
-  box-shadow: 0 3px 10px rgba(79, 70, 229, .22);
+.side-reset:hover { background: #eef2ff; }
+.status-list { display: flex; flex-direction: column; gap: 2px; padding: 0 6px; }
+.status-item {
+  position: relative; display: flex; align-items: center; gap: 9px;
+  height: 34px; padding: 0 10px; border: 0; border-radius: 8px;
+  background: transparent; color: #4b5568; font-size: 12.5px;
+  cursor: pointer; text-align: left; transition: background .15s, color .15s;
 }
+.status-item:hover { background: #f5f7fc; }
+.status-item.active { background: #eef2ff; color: var(--brand); font-weight: 600; }
+.status-item.active::before {
+  content: ''; position: absolute; left: 0; top: 9px; bottom: 9px;
+  width: 3px; border-radius: 3px; background: var(--brand);
+}
+.status-item.empty { opacity: .48; }
+.status-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: #c4cad6; }
+.status-dot.all { background: var(--brand); }
+.status-dot.ok { background: #10b981; }
+.status-dot.idle { background: #c4cad6; }
+.status-dot.fail { background: #ef4444; }
+.status-dot.down { background: #f59e0b; }
+.status-dot.persistent { background: #dc2626; }
+.status-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status-count {
+  font-size: 11px; font-weight: 600; color: #98a1b3; flex: none;
+  background: #f2f4f9; border-radius: 6px; padding: 2px 7px; min-width: 22px; text-align: center;
+}
+.status-item.active .status-count { color: var(--brand); background: #e0e6ff; }
+.status-group-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 14px 6px; font-size: 11px; font-weight: 700;
+  color: #98a1b3; letter-spacing: .4px;
+}
+.group-hint { font-weight: 400; color: #b0b7c6; font-size: 10.5px; letter-spacing: 0; }
 .side-note {
-  margin-top: auto; padding: 14px; border-radius: 11px;
-  background: linear-gradient(140deg, #f5f6ff, #eef2ff); border: 1px solid #e5e9ff;
+  display: flex; align-items: center; gap: 8px; margin-top: 16px;
+  padding: 10px 12px; border-radius: 9px;
+  background: #f7f8ff; border: 1px solid #e9ecff;
+  font-size: 11.5px; line-height: 1.5; color: #7b83a8;
 }
-.note-icon {
-  width: 28px; height: 28px; border-radius: 8px; margin-bottom: 9px;
-  background: #fff; color: var(--brand); display: flex; align-items: center;
-  justify-content: center; box-shadow: 0 2px 6px rgba(79, 70, 229, .12);
-}
-.side-note b { font-size: 12.5px; color: #4338ca; }
-.side-note p { margin: 5px 0 0; font-size: 11.5px; line-height: 1.65; color: #7b83a8; }
+.side-note .el-icon { flex: none; color: var(--brand); font-size: 14px; }
 
 .content-panel { padding: 0 20px 14px; min-height: 560px; display: flex; flex-direction: column; min-width: 0; }
 .toolbar {
@@ -1396,6 +1496,12 @@ onMounted(load)
 .status-pill i { width: 6px; height: 6px; border-radius: 50%; background: #c4cad6; }
 .status-pill.ok { color: #0f9b6c; } .status-pill.ok i { background: #10b981; }
 .status-pill.fail { color: #e05454; } .status-pill.fail i { background: #ef4444; }
+.status-pill.persistent { color: #b91c1c; font-weight: 600; }
+.status-pill.persistent i { background: #dc2626; box-shadow: 0 0 0 3px rgba(239, 68, 68, .18); }
+.fail-count {
+  font-size: 10.5px; color: #b45309; background: #fef3c7;
+  border-radius: 20px; padding: 2px 8px; white-space: nowrap;
+}
 .status-pill.off { color: #a5adbd; }
 .card-foot {
   display: flex; justify-content: space-between; align-items: center;
@@ -1581,8 +1687,11 @@ onMounted(load)
   .cat-list { flex-direction: row; flex-wrap: wrap; }
   .cat-list li { height: 34px; }
   .cat-list li.active::before { display: none; }
-  .filter-grid { grid-template-columns: repeat(4, 1fr); }
-  .side-note { margin-top: 16px; }
+  .status-list { flex-direction: row; flex-wrap: wrap; padding: 0; }
+  .status-item { border: 1px solid var(--line); background: #fafbfe; height: 32px; }
+  .status-item.active::before { display: none; }
+  .status-group-head { padding: 12px 6px 6px; }
+  .side-note { margin-top: 14px; }
   .content-panel { min-height: 480px; }
 }
 @media (max-width: 760px) {
