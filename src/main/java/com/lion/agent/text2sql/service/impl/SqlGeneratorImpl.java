@@ -1,7 +1,7 @@
 package com.lion.agent.text2sql.service.impl;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import cn.hutool.json.JSONObject;
+import cn.hutool.json.JSONUtil;
 import com.lion.agent.ai.observability.LlmCallContext;
 import com.lion.agent.text2sql.service.FewshotStore;
 import com.lion.agent.text2sql.service.SqlGenerator;
@@ -35,13 +35,10 @@ public class SqlGeneratorImpl implements SqlGenerator {
     private static final String PROMPT_TEMPLATE = "prompts/text2sql-system.txt";
 
     private final ChatModel chatModel;
-    private final ObjectMapper objectMapper;
     private final String promptTemplate;
 
-    public SqlGeneratorImpl(@Qualifier("openAiChatModel") ChatModel chatModel,
-                            ObjectMapper objectMapper) {
+    public SqlGeneratorImpl(@Qualifier("openAiChatModel") ChatModel chatModel) {
         this.chatModel = chatModel;
-        this.objectMapper = objectMapper;
         this.promptTemplate = loadPromptTemplate();
     }
 
@@ -133,14 +130,14 @@ public class SqlGeneratorImpl implements SqlGenerator {
         }
         String json = extractJson(text);
         try {
-            JsonNode node = objectMapper.readTree(json);
-            String sql = node.path("sql").asText(null);
-            String explanation = node.path("explanation").asText("");
-            String chartType = StringUtils.hasText(node.path("chartType").asText())
-                    ? node.path("chartType").asText() : "TABLE";
-            String clarification = node.path("clarification").asText("");
-            String intent = StringUtils.hasText(node.path("intent").asText())
-                    ? node.path("intent").asText() : "QUERY";
+            JSONObject node = JSONUtil.parseObj(json);
+            String sql = node.getStr("sql");
+            String explanation = node.getStr("explanation", "");
+            String chartType = StringUtils.hasText(node.getStr("chartType"))
+                    ? node.getStr("chartType") : "TABLE";
+            String clarification = node.getStr("clarification", "");
+            String intent = StringUtils.hasText(node.getStr("intent"))
+                    ? node.getStr("intent") : "QUERY";
 
             if (StringUtils.hasText(clarification)) {
                 return new SqlGenerationResult(null, explanation, chartType, clarification, intent);

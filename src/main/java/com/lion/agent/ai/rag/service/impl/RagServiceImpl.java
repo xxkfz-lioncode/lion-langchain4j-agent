@@ -1,9 +1,10 @@
 package com.lion.agent.ai.rag.service.impl;
 
+import cn.hutool.json.JSONConfig;
+import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lion.agent.ai.rag.pojo.dto.RagUploadItem;
 import com.lion.agent.ai.rag.pojo.vo.*;
 import com.lion.agent.common.exception.BusinessException;
@@ -161,8 +162,6 @@ public class RagServiceImpl implements RagService {
     private final UserService userService;
     /** 历史版本 Mapper: 同名覆盖更新时归档旧版本 */
     private final RagDocumentVersionMapper ragDocumentVersionMapper;
-    /** JSON 序列化(导出 manifest.json / segments.json 用, Spring Boot 自动配置含 JavaTimeModule) */
-    private final ObjectMapper objectMapper;
     /** Entity → VO 统一转换(MapStruct, 取代手工 setter 拷贝) */
     private final RagDocumentConverter documentConverter;
     /** 图片 Entity → VO 转换(MapStruct) */
@@ -182,7 +181,6 @@ public class RagServiceImpl implements RagService {
                           RagImageMapper ragImageMapper,
                           UserService userService,
                           RagDocumentVersionMapper ragDocumentVersionMapper,
-                          ObjectMapper objectMapper,
                           RagDocumentConverter documentConverter,
                           RagImageConverter imageConverter,
                           @Value("${lion.rag.storage-type:local}") String activeStorageType) {
@@ -199,7 +197,6 @@ public class RagServiceImpl implements RagService {
         this.ragImageMapper = ragImageMapper;
         this.userService = userService;
         this.ragDocumentVersionMapper = ragDocumentVersionMapper;
-        this.objectMapper = objectMapper;
         this.documentConverter = documentConverter;
         this.imageConverter = imageConverter;
         this.storages = storageImpls.stream()
@@ -721,7 +718,10 @@ public class RagServiceImpl implements RagService {
                 manifest.put("splitterPattern", collection.getSplitterPattern());
             }
             manifest.put("documents", docs.stream().map(this::toExportDocMap).collect(Collectors.toList()));
-            writeZipEntry(zip, "manifest.json", objectMapper.writeValueAsBytes(manifest));
+            // Hutool 序列化, 日期按 dateFormat 输出为可读字符串(替代 Jackson + JavaTimeModule)
+            writeZipEntry(zip, "manifest.json",
+                    JSONUtil.toJsonStr(manifest, JSONConfig.create().setDateFormat("yyyy-MM-dd HH:mm:ss"))
+                            .getBytes(StandardCharsets.UTF_8));
 
             // 2. files/ —— 当前版本原文(按各文档记录的 storage_type 路由读取)
             for (RagDocumentEntity d : docs) {

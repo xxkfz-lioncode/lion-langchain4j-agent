@@ -157,10 +157,18 @@ const routes = [
       },
       // 分类四: 工具与协议
       {
+        // MCP 服务市场: 多服务注册/分类/连通测试/工具调试(运行时动态接入对话)
         path: 'mcp',
         name: 'mcp',
         component: () => import('@/views/McpView.vue'),
-        meta: { title: 'MCP 调试', parentTitle: '工具与协议', requiresAuth: true }
+        meta: { title: 'MCP 服务', parentTitle: '工具与协议', requiresAuth: true }
+      },
+      {
+        // 原单例调试台(yml 配置的 MCP), 保留作协议联调
+        path: 'mcp/debug',
+        name: 'mcp-debug',
+        component: () => import('@/views/McpDebugView.vue'),
+        meta: { title: 'MCP 调试台', parentTitle: '工具与协议', requiresAuth: true }
       }
     ]
   },

@@ -102,3 +102,46 @@ export function mcpChatStream(message, memoryId, { onToken, onDone, onError } = 
     throw e
   })
 }
+
+// ====================== 服务注册管理(/api/mcp-services) ======================
+// 读接口所有登录用户可用; 写接口(注册/编辑/启停/删除/测试/直调)仅 admin。
+// 服务注册后由后端 DynamicMcpToolProvider 在下一次对话时动态聚合进工具集, 无需重启。
+
+/** 服务列表(市场页): 关键字/分类/状态 + 分页 */
+export const listMcpServices = (params) => request.get('/api/mcp-services', { params })
+
+/** 分类导航(带服务数) */
+export const listMcpCategories = () => request.get('/api/mcp-services/categories')
+
+/** 服务详情 */
+export const getMcpService = (id) => request.get(`/api/mcp-services/${id}`)
+
+/** 注册服务 */
+export const createMcpService = (data) => request.post('/api/mcp-services', data)
+
+/** 编辑服务 */
+export const updateMcpService = (id, data) => request.put(`/api/mcp-services/${id}`, data)
+
+/** 删除服务 */
+export const deleteMcpService = (id) => request.delete(`/api/mcp-services/${id}`)
+
+/** 启用/停用(停用即刻从对话工具集摘除) */
+export const toggleMcpService = (id) => request.post(`/api/mcp-services/${id}/toggle`)
+
+/** 连通测试: 临时握手 + 工具发现, 返回 { success, toolCount, durationMs, tools?, error? } */
+export const testMcpService = (id) => request.post(`/api/mcp-services/${id}/test`)
+
+/** 工具列表(含完整 JSON Schema) */
+export const listMcpServiceTools = (id) => request.get(`/api/mcp-services/${id}/tools`)
+
+/** 直调工具(调试用): arguments 为参数对象 */
+export const callMcpServiceTool = (id, name, args) =>
+  request.post(`/api/mcp-services/${id}/tools/${encodeURIComponent(name)}/call`, args || {})
+
+/**
+ * AI 生成调试用示例参数: 把工具的 name / description / parameters(JSON Schema)
+ * 交给大模型, 返回一组语义合理、类型合法的参数对象, 填入调试框即可执行。
+ * 仅 admin 可调用, 不改变任何服务状态。
+ */
+export const generateSampleArgs = (payload) =>
+  request.post('/api/mcp-services/sample-args', payload)

@@ -276,7 +276,8 @@ const MENU = [
   {
     type: 'group', key: 'tooling', label: '工具与协议', icon: Connection,
     children: [
-      { path: '/mcp', label: 'MCP 调试', icon: Tools }
+      { path: '/mcp', label: 'MCP 服务', icon: Grid },
+      { path: '/mcp/debug', label: 'MCP 调试台', icon: Tools }
     ]
   }
 ]
@@ -383,8 +384,12 @@ function closeCtxMenu() {
 
 function addTab(r) {
   if (r.path === HOME) return
-  if (!tabs.value.find((t) => t.path === r.path)) {
+  const exist = tabs.value.find((t) => t.path === r.path)
+  if (!exist) {
     tabs.value.push({ path: r.path, title: r.meta?.title || '未命名' })
+  } else if (r.meta?.title && exist.title !== r.meta.title) {
+    // 路由标题改名后同步已持久化的旧标签(如 "MCP 调试" -> "MCP 服务")
+    exist.title = r.meta.title
   }
 }
 

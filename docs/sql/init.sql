@@ -457,3 +457,44 @@ CREATE TABLE IF NOT EXISTS t_model_config (
   PRIMARY KEY (id),
   UNIQUE KEY uk_name (name)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='模型接入配置(页面化管理, 运行时动态生效)';
+
+-- ====================================================================
+-- MCP 服务注册(t_mcp_service): 页面化维护任意外部 MCP, 运行时动态生效
+-- - headers_cipher: 自定义请求头 JSON 经 AES 加密后落库(密钥同 MODEL_KEY_SECRET), 明文永不落库
+-- - 传输: http(Streamable HTTP, 兼容 SSE 通道) / stdio / websocket
+-- - enabled=1 的服务由 DynamicMcpToolProvider 在每次对话时聚合进工具集, 启停无需重启
+-- ====================================================================
+CREATE TABLE IF NOT EXISTS t_mcp_service (
+  id               BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+  name             VARCHAR(64)  NOT NULL COMMENT '展示名(唯一)',
+  code             VARCHAR(32)  NOT NULL COMMENT '服务编码(唯一, 同时作 MCP 客户端 key 消歧工具名)',
+  category         VARCHAR(32)  NOT NULL DEFAULT '其他' COMMENT '分类(信息检索/内容生成/开发工具/...)',
+  provider         VARCHAR(64)  NULL COMMENT '服务提供方',
+  description      VARCHAR(500) NULL COMMENT '简介',
+  icon             VARCHAR(255) NULL COMMENT '图标(emoji 或图片 URL)',
+  icon_color       VARCHAR(16)  NULL COMMENT '图标底色',
+  transport        VARCHAR(16)  NOT NULL DEFAULT 'http' COMMENT '传输: http/stdio/websocket',
+  url              VARCHAR(255) NULL COMMENT 'http/websocket 服务地址',
+  command          TEXT         NULL COMMENT 'stdio 启动命令(JSON 数组)',
+  headers_cipher   VARCHAR(1024) NULL COMMENT '自定义请求头(AES 加密的 JSON, 明文不落库)',
+  env_json         TEXT         NULL COMMENT 'stdio 环境变量(JSON 对象)',
+  protocol_version VARCHAR(32)  NULL COMMENT 'MCP 协议版本(空=客户端默认)',
+  timeout_seconds  INT          NOT NULL DEFAULT 60 COMMENT '连接/调用超时(秒)',
+  enabled          TINYINT      NOT NULL DEFAULT 1 COMMENT '1 启用 / 0 停用',
+  status           VARCHAR(16)  NOT NULL DEFAULT 'untested' COMMENT '最近连通结果: untested/ok/fail',
+  last_error       VARCHAR(500) NULL COMMENT '最近失败原因',
+  tool_count       INT          NOT NULL DEFAULT 0 COMMENT '最近发现的工具数',
+  last_test_time   DATETIME     NULL COMMENT '最近测试时间',
+  remark           VARCHAR(255) NULL COMMENT '备注',
+  create_by        BIGINT       NULL COMMENT '创建人',
+  create_time      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  update_time      DATETIME     NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_mcp_name (name),
+  UNIQUE KEY uk_mcp_code (code),
+  KEY idx_mcp_category (category),
+  KEY idx_mcp_enabled (enabled)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='MCP 服务注册(页面化维护, 运行时动态生效)';
+
+-- 存量库升级(若此前已建库, 手工执行本段):
+-- ALTER TABLE t_mcp_service ADD COLUMN protocol_version VARCHAR(32) NULL COMMENT 'MCP 协议版本';

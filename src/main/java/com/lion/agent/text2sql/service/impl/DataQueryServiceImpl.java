@@ -1,6 +1,7 @@
 package com.lion.agent.text2sql.service.impl;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import cn.hutool.json.JSONConfig;
+import cn.hutool.json.JSONUtil;
 import com.lion.agent.common.exception.BusinessException;
 import com.lion.agent.text2sql.config.Text2SqlProperties;
 import com.lion.agent.text2sql.entity.DataQueryLogEntity;
@@ -74,7 +75,6 @@ public class DataQueryServiceImpl implements DataQueryService {
     private final DataQueryLogMapper queryLogMapper;
     private final Text2SqlProperties props;
     private final RedissonClient redissonClient;
-    private final ObjectMapper objectMapper;
 
     public DataQueryServiceImpl(SchemaLinker schemaLinker,
                                 SqlGenerator sqlGenerator,
@@ -84,8 +84,7 @@ public class DataQueryServiceImpl implements DataQueryService {
                                 FewshotStore fewshotStore,
                                 DataQueryLogMapper queryLogMapper,
                                 Text2SqlProperties props,
-                                RedissonClient redissonClient,
-                                ObjectMapper objectMapper) {
+                                RedissonClient redissonClient) {
         this.schemaLinker = schemaLinker;
         this.sqlGenerator = sqlGenerator;
         this.sqlGuard = sqlGuard;
@@ -95,7 +94,6 @@ public class DataQueryServiceImpl implements DataQueryService {
         this.queryLogMapper = queryLogMapper;
         this.props = props;
         this.redissonClient = redissonClient;
-        this.objectMapper = objectMapper;
     }
 
     @Override
@@ -423,7 +421,8 @@ public class DataQueryServiceImpl implements DataQueryService {
         }
         try {
             RBucket<String> bucket = redissonClient.getBucket(cacheKey(userId, query));
-            bucket.set(objectMapper.writeValueAsString(result),
+            bucket.set(JSONUtil.toJsonStr(result,
+                            JSONConfig.create().setDateFormat("yyyy-MM-dd HH:mm:ss")),
                     Duration.ofMinutes(props.getCacheTtlMinutes()));
         } catch (Exception e) {
             log.warn("[text2sql] 结果缓存写入失败(降级忽略): {}", e.getMessage());
@@ -435,7 +434,7 @@ public class DataQueryServiceImpl implements DataQueryService {
             RBucket<String> bucket = redissonClient.getBucket(cacheKey(userId, query));
             String json = bucket.get();
             if (StringUtils.hasText(json)) {
-                return objectMapper.readValue(json, Text2SqlResult.class);
+                return JSONUtil.toBean(json, Text2SqlResult.class);
             }
         } catch (Exception e) {
             log.warn("[text2sql] 结果缓存读取失败(降级忽略): {}", e.getMessage());

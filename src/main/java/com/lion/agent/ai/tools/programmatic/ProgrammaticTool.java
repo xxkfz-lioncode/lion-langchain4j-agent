@@ -1,7 +1,6 @@
 package com.lion.agent.ai.tools.programmatic;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import cn.hutool.json.JSONUtil;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.service.tool.ToolExecutor;
@@ -39,19 +38,17 @@ public interface ProgrammaticTool extends ToolExecutor {
      *       (比如返回"请告诉我城市名"而非"参数解析失败");</li>
      *   <li>统一在此收敛解析逻辑, 多个工具不再各自重复 try/catch。</li>
      *
-     * @param request      模型发出的工具调用请求
-     * @param name         参数名
-     * @param objectMapper 用于解析 JSON 入参
+     * @param request 模型发出的工具调用请求
+     * @param name    参数名
      * @return 字符串值; 参数缺失/类型不符/JSON 非法时一律返回 {@code null}, 由调用方决定后续文案
      */
-    static String stringArgument(ToolExecutionRequest request, String name, ObjectMapper objectMapper) {
+    static String stringArgument(ToolExecutionRequest request, String name) {
         String arguments = request.arguments();
         if (arguments == null || arguments.isBlank()) {
             return null;
         }
         try {
-            JsonNode value = objectMapper.readTree(arguments).path(name);
-            return value.isMissingNode() || value.isNull() ? null : value.asText();
+            return JSONUtil.parseObj(arguments).getStr(name);
         } catch (Exception e) {
             return null;
         }

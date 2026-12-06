@@ -8,7 +8,7 @@ import com.lion.agent.ai.skills.SkillsFactory;
 import com.lion.agent.ai.tools.programmatic.ProgrammaticToolsFactory;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.guardrail.config.OutputGuardrailsConfig;
-import dev.langchain4j.mcp.McpToolProvider;
+import dev.langchain4j.service.tool.ToolProvider;
 import dev.langchain4j.memory.chat.ChatMemoryProvider;
 import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.StreamingChatModel;
@@ -80,11 +80,10 @@ public class ManualAssistant {
     /** RAG 检索器(可空 —— 由 RagConfig 上的 @ConditionalOnProperty(lion.rag.enabled=true) 控制是否装配) */
     private final ContentRetriever contentRetriever;
     /**
-     * MCP 工具提供者(可空 —— 由 {@code McpClientConfig} 上的
-     * {@code @ConditionalOnProperty(lion.mcp.enabled=true)} 控制是否装配;
-     * 关闭 MCP 时本字段为 {@code null}, {@link #init()} 会跳过 MCP 接入)
+     * 动态 MCP 工具提供者: 每次对话从 DB 读当前启用服务并聚合工具,
+     * 页面注册/启停服务后无需重启、无需重建 AiServices 即刻生效。
      */
-    private final McpToolProvider mcpToolProvider;
+    private final ToolProvider dynamicMcpToolProvider;
 
     /** 手工装配出来的助手代理, 等价于 @AiService 生成的 Bean */
     private ProgrammaticAssistant assistant;
@@ -96,15 +95,15 @@ public class ManualAssistant {
                            SkillsFactory skillsFactory,
                            @Autowired(required = false)
                            ContentRetriever contentRetriever,
-                           @Autowired(required = false)
-                           McpToolProvider mcpToolProvider) {
+                           @Qualifier("dynamicMcpToolProvider")
+                           ToolProvider dynamicMcpToolProvider) {
         this.chatModel = chatModel;
         this.streamingChatModel = streamingChatModel;
         this.chatMemoryProvider = chatMemoryProvider;
         this.programmaticToolsFactory = programmaticToolsFactory;
         this.skillsFactory = skillsFactory;
         this.contentRetriever = contentRetriever;
-        this.mcpToolProvider = mcpToolProvider;
+        this.dynamicMcpToolProvider = dynamicMcpToolProvider;
     }
 
     /**
@@ -135,16 +134,11 @@ public class ManualAssistant {
                 .outputGuardrailsConfig(OutputGuardrailsConfig.builder().maxRetries(2).build())
                 ;
 
-        // 合并 Skills + MCP 两个动态 ToolProvider
-        // - toolProviders(...) 是变参, 内部把多个 Provider 的 provideTools 结果拼成一组工具
-        // - MCP 子进程关停(lion.mcp.enabled=false)时 mcpToolProvider 为 null, 此时只挂 Skills
-        if (mcpToolProvider != null) {
-            builder.toolProviders(skills.toolProvider(), mcpToolProvider);
-            log.info("[编程式助手] 已合并 Skills + MCP 两套动态工具");
-        } else {
-            builder.toolProvider(skills.toolProvider());
-            log.info("[编程式助手] 仅 Skills 工具(MCP 未启用)");
-        }
+        // 合并 Skills + 动态 MCP: toolProviders(...) 内部把多个 Provider 的 provideTools 结果拼成一组工具。
+        // DynamicMcpToolProvider.isDynamic()=true, 每次对话重新读取「当前启用的 MCP 服务」,
+        // 页面注册/启停后下一条消息立即生效; 无任何服务时返回空工具集, 对话链路照常工作。
+        builder.toolProviders(skills.toolProvider(), dynamicMcpToolProvider);
+        log.info("[编程式助手] 已合并 Skills + 动态 MCP 工具(服务注册实时生效)");
 
         this.assistant = builder.build();
 

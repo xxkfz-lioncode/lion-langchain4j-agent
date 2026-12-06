@@ -1,6 +1,5 @@
 package com.lion.agent.ai.tools.programmatic;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lion.agent.ai.tools.WeatherApiClient;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.agent.tool.ToolSpecification;
@@ -26,11 +25,9 @@ import org.springframework.stereotype.Component;
 public class WeatherProgrammaticTool implements ProgrammaticTool {
 
     private final WeatherApiClient weatherApiClient;
-    private final ObjectMapper objectMapper;
 
-    public WeatherProgrammaticTool(WeatherApiClient weatherApiClient, ObjectMapper objectMapper) {
+    public WeatherProgrammaticTool(WeatherApiClient weatherApiClient) {
         this.weatherApiClient = weatherApiClient;
-        this.objectMapper = objectMapper;
     }
 
     @Override
@@ -47,7 +44,7 @@ public class WeatherProgrammaticTool implements ProgrammaticTool {
 
     @Override
     public String execute(ToolExecutionRequest request, Object memoryId) {
-        String city = ProgrammaticTool.stringArgument(request, "city", objectMapper);
+        String city = ProgrammaticTool.stringArgument(request, "city");
         if (city == null || city.isBlank()) {
             return "未提供城市名, 请告诉我您想查询哪个城市的天气。";
         }
