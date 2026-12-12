@@ -1,10 +1,10 @@
 @echo off
 chcp 65001 >nul
-title Lion-Agent 前端 (Vue3)
+title 企业智能体平台 前端 (Vue3)
 cd /d %~dp0
 
 echo ============================================
-echo  Lion Agent 前端一键启动脚本
+echo  企业智能体平台 前端一键启动脚本
 echo ============================================
 
 where node >nul 2>nul

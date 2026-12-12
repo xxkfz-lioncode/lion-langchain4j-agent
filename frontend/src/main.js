@@ -3,6 +3,8 @@ import { createPinia } from 'pinia'
 import ElementPlus, { ElMessage } from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import 'element-plus/dist/index.css'
+// 全局设计令牌: 须在 EP 样式之后引入, 覆盖其 --el-color-primary 系列以对齐品牌色
+import './styles/tokens.css'
 
 import App from './App.vue'
 import router from './router'

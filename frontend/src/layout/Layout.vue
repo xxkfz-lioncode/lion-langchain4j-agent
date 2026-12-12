@@ -18,7 +18,7 @@
             />
           </svg>
         </span>
-        <span v-show="!collapsed" class="logo-title">Lion Agent</span>
+        <span v-show="!collapsed" class="logo-title">企业智能体平台</span>
       </div>
 
       <!-- 菜单: 纯手写实现(替代 el-menu/el-sub-menu)。
@@ -234,14 +234,6 @@ const MIMO_URL = import.meta.env.VITE_MIMO_URL || 'http://127.0.0.1:9001/login'
 const MENU = [
   { type: 'item', path: '/home', label: '首页', icon: HomeFilled },
   { type: 'item', path: '/chat', label: '对话助手', icon: ChatDotRound },
-  {
-    type: 'group', key: 'formfill', label: '智能填表', icon: EditPen,
-    children: [
-      { path: '/form-template', label: '表单模板', icon: Document },
-      { path: '/form-fill', label: '填表工作台', icon: MagicStick },
-      { path: '/form-fill-data', label: '填表数据', icon: Files }
-    ]
-  },
   { type: 'item', path: '/ai-services', label: 'AI Services 指南', icon: SetUp },
   {
     type: 'group', key: 'kb', label: '知识库', icon: Collection,
@@ -263,6 +255,14 @@ const MENU = [
       { path: '/term-manage', label: '术语管理', icon: Collection },
       { path: '/mask-rule-manage', label: '脱敏规则', icon: Lock },
       { path: '/fewshot-manage', label: '示例库管理', icon: Grid }
+    ]
+  },
+  {
+    type: 'group', key: 'formfill', label: '智能填表', icon: EditPen,
+    children: [
+      { path: '/form-template', label: '表单模板', icon: Document },
+      { path: '/form-fill', label: '填表工作台', icon: MagicStick },
+      { path: '/form-fill-data', label: '填表数据', icon: Files }
     ]
   },
   {
@@ -556,7 +556,7 @@ onUnmounted(() => {
 }
 
 .logo-title {
-  font-size: 18px;
+  font-size: 16px;
   font-weight: 700;
   color: #2d4a8f;
   letter-spacing: 1px;

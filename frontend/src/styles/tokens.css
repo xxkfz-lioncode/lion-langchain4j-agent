@@ -1,0 +1,76 @@
+/**
+ * 全局设计令牌 (Design Tokens)
+ * ------------------------------------------------------------------
+ * 目的: 收口全项目散落的硬编码色值/圆角/阴影, 统一视觉语言。
+ * 使用: 在页面样式中统一用 var(--xxx), 不再写死十六进制值。
+ *
+ * 品牌色选用深商务蓝 (#2d4a8f), 与 Logo / 侧边栏 / 登录页保持一致;
+ * Element Plus 组件主题由本文件的 --el-color-primary 覆盖自动对齐。
+ */
+:root {
+  /* ---------- 品牌色阶梯 ---------- */
+  --brand: #2d4a8f;
+  --brand-hover: #3e6cc7;
+  --brand-active: #23386b;
+  --brand-light: #eef2fb;   /* 浅底: 激活菜单、选中行 */
+  --brand-lighter: #f5f8ff; /* 更浅: hover 底色 */
+  --brand-border: #c7d4f0;  /* 浅描边 */
+
+  /* 辅助色: 靛蓝作为强调/次级品牌色, 兼容此前用 #4f46e5 的页面 */
+  --accent: #4f46e5;
+  --accent-light: #eef2ff;
+  --accent-border: #dfe5ff;
+
+  /* ---------- Element Plus 主题对齐 ----------
+     覆盖官方主色, 让 el-button/el-input/el-tag 等组件与自绘页面同色系。
+     EP 内部用 --el-color-primary-light-{n} / dark-2 计算 hover/active/disabled。 */
+  --el-color-primary: #2d4a8f;
+  --el-color-primary-light-3: #5b73a8;
+  --el-color-primary-light-5: #8e9fc4;
+  --el-color-primary-light-7: #c1cadf;
+  --el-color-primary-light-8: #d8def0;
+  --el-color-primary-light-9: #ecf0f8;
+  --el-color-primary-dark-2: #23386b;
+
+  /* ---------- 中性色 ---------- */
+  --text-primary: #2b3550;   /* 主文字/标题 */
+  --text-regular: #606266;   /* 正文 */
+  --text-secondary: #8b93a8; /* 次要说明 */
+  --text-placeholder: #a3a9ba;
+  --text-disabled: #c3c9d8;
+
+  --bg-page: #f0f2f5;        /* 页面背景 */
+  --bg-card: #ffffff;        /* 卡片背景 */
+  --bg-subtle: #f7f9fc;      /* 浅灰块/斑马纹 */
+  --border: #e8ecf5;         /* 常规边框 */
+  --border-light: #f0f2f8;   /* 更浅的分隔线 */
+
+  /* ---------- 语义色 ---------- */
+  --success: #28a879;
+  --success-light: #eaf7f1;
+  --warning: #e6a23c;
+  --warning-light: #fdf6ec;
+  --danger: #e2604a;
+  --danger-light: #fff6f4;
+  --info: #909399;
+
+  /* ---------- 圆角 (三档) ---------- */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+
+  /* ---------- 阴影 (两档) ---------- */
+  --shadow-sm: 0 2px 8px rgba(31, 45, 80, 0.06);
+  --shadow-md: 0 8px 24px rgba(31, 45, 80, 0.1);
+
+  /* ---------- 字号阶梯 ---------- */
+  --font-xs: 12px;
+  --font-sm: 13px;
+  --font-md: 14px;
+  --font-lg: 16px;
+  --font-xl: 20px;
+  --font-2xl: 26px;
+
+  /* ---------- 动效 ---------- */
+  --transition: 0.16s ease;
+}

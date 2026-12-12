@@ -4,7 +4,7 @@
     <div class="home-hero">
       <h2>LangChain4j 知识总览</h2>
       <p>
-        Lion Agent 基于 LangChain4j 1.20.0 + 千问大模型, 覆盖以下核心能力, 点击条目可跳转对应演示页面。
+        企业智能体平台基于 LangChain4j 1.20.0 + 千问大模型, 覆盖以下核心能力, 点击条目可跳转对应演示页面。
       </p>
     </div>
 
