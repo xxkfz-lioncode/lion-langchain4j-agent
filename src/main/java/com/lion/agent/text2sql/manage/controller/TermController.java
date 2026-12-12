@@ -1,7 +1,7 @@
 package com.lion.agent.text2sql.manage.controller;
 
-import cn.dev33.satoken.stp.StpUtil;
 import com.lion.agent.common.PageResult;
+import com.lion.agent.common.util.UserContextUtils;
 import com.lion.agent.common.R;
 import com.lion.agent.text2sql.entity.DataTermEntity;
 import com.lion.agent.text2sql.manage.service.TermManageService;
@@ -42,7 +42,7 @@ public class TermController {
     @Operation(summary = "新增术语")
     @PostMapping
     public R<DataTermEntity> create(@RequestBody DataTermEntity entity) {
-        return R.ok(termManageService.create(entity, StpUtil.getLoginIdAsString()));
+        return R.ok(termManageService.create(entity, UserContextUtils.currentUserIdStr()));
     }
 
     @Operation(summary = "更新术语")

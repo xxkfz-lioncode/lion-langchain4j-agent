@@ -1,7 +1,8 @@
 package com.lion.agent.controller;
 
-import cn.dev33.satoken.stp.StpUtil;
 import com.lion.agent.common.R;
+import com.lion.agent.common.util.ChatUtils;
+import com.lion.agent.common.util.UserContextUtils;
 import com.lion.agent.pojo.vo.ConversationVO;
 import com.lion.agent.pojo.vo.MessageVO;
 import com.lion.agent.service.ChatService;
@@ -45,14 +46,14 @@ public class ConversationController {
     @Operation(summary = "当前用户的会话列表", description = "按更新时间倒序")
     @GetMapping("/conversations")
     public R<List<ConversationVO>> conversations() {
-        return R.ok(conversationService.list(currentUserId()));
+        return R.ok(conversationService.list(UserContextUtils.currentUserId()));
     }
 
     /** 新建会话(默认标题"新对话") */
     @Operation(summary = "新建会话", description = "默认标题\"新对话\"")
     @PostMapping("/conversations")
     public R<ConversationVO> createConversation() {
-        return R.ok(conversationService.create(currentUserId()));
+        return R.ok(conversationService.create(UserContextUtils.currentUserId()));
     }
 
     /**
@@ -63,9 +64,9 @@ public class ConversationController {
     public R<Void> deleteConversation(
             @Parameter(description = "会话id", required = true, example = "1")
             @PathVariable("id") Long conversationId) {
-        Long userId = currentUserId();
+        Long userId = UserContextUtils.currentUserId();
         if (conversationService.delete(userId, conversationId)) {
-            chatService.clear(buildMemoryId(userId, conversationId));
+            chatService.clear(ChatUtils.memoryId(userId, conversationId));
         }
         return R.ok();
     }
@@ -80,16 +81,7 @@ public class ConversationController {
     public R<List<MessageVO>> messages(
             @Parameter(description = "会话id", required = true, example = "1")
             @RequestParam("conversationId") Long conversationId) {
-        return R.ok(chatService.listMessages(buildMemoryId(currentUserId(), conversationId)));
+        return R.ok(chatService.listMessages(ChatUtils.memoryId(UserContextUtils.currentUserId(), conversationId)));
     }
 
-    /** 当前登录用户id */
-    private Long currentUserId() {
-        return Long.valueOf(StpUtil.getLoginIdAsString());
-    }
-
-    /** 拼装 langchain4j 会话记忆 id */
-    private String buildMemoryId(Long userId, Long conversationId) {
-        return "chat:" + userId + ":" + conversationId;
-    }
 }

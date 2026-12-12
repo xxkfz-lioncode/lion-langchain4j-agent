@@ -212,7 +212,9 @@ import {
   Picture,
   WarningFilled,
   Link,
-  TopRight
+  TopRight,
+  EditPen,
+  Files
 } from '@element-plus/icons-vue'
 import { ElMessageBox } from 'element-plus'
 import { getInfo, logout } from '@/api/auth'
@@ -232,6 +234,14 @@ const MIMO_URL = import.meta.env.VITE_MIMO_URL || 'http://127.0.0.1:9001/login'
 const MENU = [
   { type: 'item', path: '/home', label: '首页', icon: HomeFilled },
   { type: 'item', path: '/chat', label: '对话助手', icon: ChatDotRound },
+  {
+    type: 'group', key: 'formfill', label: '智能填表', icon: EditPen,
+    children: [
+      { path: '/form-template', label: '表单模板', icon: Document },
+      { path: '/form-fill', label: '填表工作台', icon: MagicStick },
+      { path: '/form-fill-data', label: '填表数据', icon: Files }
+    ]
+  },
   { type: 'item', path: '/ai-services', label: 'AI Services 指南', icon: SetUp },
   {
     type: 'group', key: 'kb', label: '知识库', icon: Collection,

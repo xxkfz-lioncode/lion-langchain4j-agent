@@ -1,7 +1,9 @@
 package com.lion.agent.controller;
 
-import cn.dev33.satoken.stp.StpUtil;
 import com.lion.agent.common.exception.BusinessException;
+import com.lion.agent.common.util.ChatUtils;
+import com.lion.agent.common.util.SseUtils;
+import com.lion.agent.common.util.UserContextUtils;
 import com.lion.agent.common.R;
 import com.lion.agent.pojo.dto.ChatReply;
 import com.lion.agent.pojo.dto.ChatRequest;
@@ -21,8 +23,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
-
-import java.io.IOException;
 
 /**
  * 对话接口(需登录): 发送 / 流式 / 清空上下文
@@ -58,10 +58,10 @@ public class ChatController {
     @Operation(summary = "发送消息(阻塞式)", description = "等模型整段生成完再返回; conversationId 为空时自动新建会话")
     @PostMapping("/send")
     public R<ChatReply> send(@RequestBody @Valid ChatRequest request) {
-        Long userId = currentUserId();
+        Long userId = UserContextUtils.currentUserId();
         Long conversationId = ensureConversation(userId, request.getConversationId());
         conversationService.renameIfDefault(conversationId, request.getMessage());
-        String memoryId = buildMemoryId(userId, conversationId);
+        String memoryId = ChatUtils.memoryId(userId, conversationId);
         String reply = chatService.chat(memoryId, request.getMessage());
         return R.ok(new ChatReply(reply));
     }
@@ -86,19 +86,19 @@ public class ChatController {
         if (!StringUtils.hasText(message)) {
             throw new BusinessException("消息内容不能为空");
         }
-        Long userId = currentUserId();
+        Long userId = UserContextUtils.currentUserId();
         Long finalConversationId = ensureConversation(userId, conversationId);
         conversationService.renameIfDefault(finalConversationId, message);
-        String memoryId = buildMemoryId(userId, finalConversationId);
+        String memoryId = ChatUtils.memoryId(userId, finalConversationId);
 
         SseEmitter emitter = new SseEmitter(0L);
         try {
             TokenStream tokenStream = chatService.chatStream(memoryId, message.trim());
             // langchain4j 1.x 的 TokenStream API: onPartialResponse(token) / onCompleteResponse(response) / onError
             tokenStream
-                    .onPartialResponse(partial -> send(emitter, partial))
+                    .onPartialResponse(partial -> SseUtils.send(emitter, partial))
                     .onCompleteResponse(response -> {
-                        send(emitter, STREAM_DONE);
+                        SseUtils.send(emitter, STREAM_DONE);
                         emitter.complete();
                     })
                     .onError(emitter::completeWithError)
@@ -115,29 +115,10 @@ public class ChatController {
     public R<Void> clear(
             @Parameter(description = "会话id, 为空时自动新建", example = "1")
             @RequestParam(value = "conversationId", required = false) Long conversationId) {
-        Long userId = currentUserId();
+        Long userId = UserContextUtils.currentUserId();
         Long finalConversationId = ensureConversation(userId, conversationId);
-        chatService.clear(buildMemoryId(userId, finalConversationId));
+        chatService.clear(ChatUtils.memoryId(userId, finalConversationId));
         return R.ok();
-    }
-
-    /** 向 SSE 连接写入一个 data 事件; 连接断开时终止整个流 */
-    private void send(SseEmitter emitter, String data) {
-        try {
-            emitter.send(SseEmitter.event().data(data));
-        } catch (IOException e) {
-            emitter.completeWithError(e);
-        }
-    }
-
-    /** 当前登录用户id */
-    private Long currentUserId() {
-        return Long.valueOf(StpUtil.getLoginIdAsString());
-    }
-
-    /** 拼装 langchain4j 会话记忆 id */
-    private String buildMemoryId(Long userId, Long conversationId) {
-        return "chat:" + userId + ":" + conversationId;
     }
 
     /** 会话为空时自动新建, 保证始终返回一个有效会话id */

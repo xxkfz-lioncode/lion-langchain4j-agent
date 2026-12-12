@@ -1,8 +1,8 @@
 package com.lion.agent.controller;
 
 import cn.dev33.satoken.annotation.SaCheckRole;
-import cn.dev33.satoken.stp.StpUtil;
 import com.lion.agent.common.exception.BusinessException;
+import com.lion.agent.common.util.UserContextUtils;
 import com.lion.agent.common.PageResult;
 import com.lion.agent.common.R;
 import com.lion.agent.pojo.dto.UserCreateRequest;
@@ -77,7 +77,7 @@ public class UserManageController {
     public R<Void> delete(
             @Parameter(description = "用户id", required = true, example = "2")
             @PathVariable("id") Long id) {
-        if (id.equals(currentUserId())) {
+        if (id.equals(UserContextUtils.currentUserId())) {
             throw new BusinessException("不能删除当前登录账号");
         }
         userService.delete(id);
@@ -91,7 +91,7 @@ public class UserManageController {
             @Parameter(description = "用户id", required = true, example = "2")
             @PathVariable("id") Long id,
             @RequestBody @Valid UserStatusRequest request) {
-        if (request.getStatus() != null && request.getStatus() == 0 && id.equals(currentUserId())) {
+        if (request.getStatus() != null && request.getStatus() == 0 && id.equals(UserContextUtils.currentUserId())) {
             throw new BusinessException("不能禁用当前登录账号");
         }
         userService.updateStatus(id, request.getStatus());
@@ -109,7 +109,4 @@ public class UserManageController {
         return R.ok();
     }
 
-    private Long currentUserId() {
-        return Long.valueOf(StpUtil.getLoginIdAsString());
-    }
 }

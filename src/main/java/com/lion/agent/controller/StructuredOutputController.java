@@ -1,7 +1,7 @@
 package com.lion.agent.controller;
 
-import cn.dev33.satoken.stp.StpUtil;
 import com.lion.agent.common.R;
+import com.lion.agent.common.util.UserContextUtils;
 import com.lion.agent.ai.structured.StructuredOutputService;
 import com.lion.agent.ai.structured.StructuredOutputStrategy;
 import com.lion.agent.ai.structured.model.MovieReview;
@@ -126,11 +126,9 @@ public class StructuredOutputController {
 
     /** 当前用户日志(实际鉴权由 Sa-Token 拦截器统一处理, 这里只记录便于排查) */
     private void logCurrentUser() {
-        try {
-            long uid = Long.parseLong(StpUtil.getLoginIdAsString());
+        Long uid = UserContextUtils.currentUserIdOrNull();
+        if (uid != null) {
             log.debug("[结构化输出] 当前用户 id={}", uid);
-        } catch (Exception ignored) {
-            // 未登录等异常交给 Sa-Token 拦截器, 这里不阻断
         }
     }
 

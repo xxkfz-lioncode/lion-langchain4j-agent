@@ -1,10 +1,10 @@
 package com.lion.agent.controller;
 
-import cn.dev33.satoken.stp.StpUtil;
 import com.lion.agent.ai.classification.Sentiment;
 import com.lion.agent.ai.classification.SentimentAnalyzer;
 import com.lion.agent.ai.classification.SentimentEmbeddingClassifier;
 import com.lion.agent.common.R;
+import com.lion.agent.common.util.UserContextUtils;
 import dev.langchain4j.classification.ClassificationResult;
 import dev.langchain4j.classification.ScoredLabel;
 import io.swagger.v3.oas.annotations.Operation;
@@ -391,10 +391,4 @@ public class SentimentController {
         public List<Map<String, String>> history;
     }
 
-    /** 兼容: 强制要求登录(Sa-Token 拦截器会处理, 这里用一行日志便于排查) */
-    private Long currentUserId() {
-        long uid = Long.parseLong(StpUtil.getLoginIdAsString());
-        log.debug("[情感分析] 当前用户 id={}", uid);
-        return uid;
-    }
 }

@@ -1,11 +1,12 @@
 package com.lion.agent.controller;
 
-import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.json.JSONException;
 import cn.hutool.json.JSONUtil;
 import com.lion.agent.ai.assistant.ManualAssistant;
 import com.lion.agent.common.R;
 import com.lion.agent.common.exception.BusinessException;
+import com.lion.agent.common.util.SseUtils;
+import com.lion.agent.common.util.UserContextUtils;
 import com.lion.agent.ai.mcp.McpProperties;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.mcp.client.McpClient;
@@ -22,7 +23,6 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
-import java.io.IOException;
 import java.net.URI;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -211,9 +211,9 @@ public class McpController {
         try {
             TokenStream tokenStream = manualAssistant.chatStream(mid, message);
             tokenStream
-                    .onPartialResponse(partial -> send(emitter, partial))
+                    .onPartialResponse(partial -> SseUtils.send(emitter, partial))
                     .onCompleteResponse(response -> {
-                        send(emitter, STREAM_DONE);
+                        SseUtils.send(emitter, STREAM_DONE);
                         emitter.complete();
                     })
                     .onError(emitter::completeWithError)
@@ -243,16 +243,7 @@ public class McpController {
      * 保证同一用户的多次调用共享上下文。
      */
     private String defaultMemoryId() {
-        return "mcp:" + StpUtil.getLoginIdAsString();
-    }
-
-    /** SSE 写一个 data 事件; 写失败则结束整个流 */
-    private void send(SseEmitter emitter, String data) {
-        try {
-            emitter.send(SseEmitter.event().data(data));
-        } catch (IOException e) {
-            emitter.completeWithError(e);
-        }
+        return "mcp:" + UserContextUtils.currentUserId();
     }
 
     /**

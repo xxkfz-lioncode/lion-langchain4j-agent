@@ -12,7 +12,8 @@ import org.springframework.context.annotation.Configuration;
  */
 @Configuration
 @MapperScan({"com.lion.agent.mapper", "com.lion.agent.ai.rag.mapper", "com.lion.agent.ai.observability",
-        "com.lion.agent.text2sql.mapper", "com.lion.agent.model.mapper", "com.lion.agent.mcp.mapper"})
+        "com.lion.agent.text2sql.mapper", "com.lion.agent.model.mapper", "com.lion.agent.mcp.mapper",
+        "com.lion.agent.formfill.mapper"})
 public class MybatisPlusConfig {
 
     @Bean

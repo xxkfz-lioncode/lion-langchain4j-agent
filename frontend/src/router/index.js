@@ -76,6 +76,27 @@ const routes = [
         meta: { title: '结构化输出', parentTitle: '智能分析', requiresAuth: true }
       },
       {
+        // 表单模板: 字段定义中心(新建/编辑/复制/删除), 管理职责与填表工作台分离
+        path: 'form-template',
+        name: 'form-template',
+        component: () => import('@/views/FormTemplateManageView.vue'),
+        meta: { title: '表单模板', parentTitle: '智能填表', requiresAuth: true }
+      },
+      {
+        // 智能填表: 任意表单模板 + 文本/图片素材 → 结构化字段(含置信度/溯源/人工确认)
+        path: 'form-fill',
+        name: 'form-fill',
+        component: () => import('@/views/FormFillView.vue'),
+        meta: { title: '填表工作台', parentTitle: '智能填表', requiresAuth: true }
+      },
+      {
+        // 填表数据: 已确认结果的归档查询, 表格列由所选模板字段动态生成
+        path: 'form-fill-data',
+        name: 'form-fill-data',
+        component: () => import('@/views/FormFillDataView.vue'),
+        meta: { title: '填表数据', parentTitle: '智能填表', requiresAuth: true }
+      },
+      {
         path: 'data-query',
         name: 'data-query',
         component: () => import('@/views/DataChatView.vue'),

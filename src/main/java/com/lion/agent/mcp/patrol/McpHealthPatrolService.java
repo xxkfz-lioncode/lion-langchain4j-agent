@@ -2,6 +2,7 @@ package com.lion.agent.mcp.patrol;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.lion.agent.common.util.ThrowableUtils;
 import com.lion.agent.mcp.entity.McpServiceEntity;
 import com.lion.agent.mcp.mapper.McpServiceMapper;
 import com.lion.agent.mcp.registry.McpClientRegistry;
@@ -153,7 +154,7 @@ public class McpHealthPatrolService {
                     return markFail(e, r2.error());
             }
         } catch (Exception ex) {
-            return markFail(e, rootMessage(ex));
+            return markFail(e, ThrowableUtils.rootMessage(ex));
         }
     }
 
@@ -169,7 +170,7 @@ public class McpHealthPatrolService {
             return markOk(e, t.toolCount());
         } catch (Exception ex) {
             log.warn("[MCP巡检] 服务 {}({}) 慢巡检失败: {}", e.getName(), e.getCode(), ex.getMessage());
-            return markFail(e, rootMessage(ex));
+            return markFail(e, ThrowableUtils.rootMessage(ex));
         }
     }
 
@@ -213,14 +214,6 @@ public class McpHealthPatrolService {
                     e.getName(), e.getCode(), failures, props.getFailureThreshold(), msg);
         }
         return new Outcome(status, failures, msg);
-    }
-
-    private static String rootMessage(Throwable t) {
-        Throwable cur = t;
-        while (cur.getCause() != null && cur.getCause() != cur) {
-            cur = cur.getCause();
-        }
-        return cur.getMessage() == null ? cur.getClass().getSimpleName() : cur.getMessage();
     }
 
     /** 单服务探测结论 */

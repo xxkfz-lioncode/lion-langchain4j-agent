@@ -8,6 +8,7 @@ import com.lion.agent.ai.observability.LlmCallLogMapper;
 import com.lion.agent.ai.observability.LlmTraceVO;
 import com.lion.agent.common.R;
 import com.lion.agent.common.exception.BusinessException;
+import com.lion.agent.common.util.UserContextUtils;
 import com.lion.agent.mapper.ChatMessageMapper;
 import com.lion.agent.pojo.entity.ChatMessageEntity;
 import io.swagger.v3.oas.annotations.Operation;
@@ -59,7 +60,7 @@ public class LlmLogController {
         QueryWrapper<LlmCallLog> wrapper = new QueryWrapper<>();
         // 非 admin 强制只看自己; admin 未指定 userId 时看全部
         if (!StpUtil.hasRole("admin")) {
-            wrapper.eq("user_id", currentUserId());
+            wrapper.eq("user_id", UserContextUtils.currentUserId());
         } else if (userId != null) {
             wrapper.eq("user_id", userId);
         }
@@ -91,7 +92,7 @@ public class LlmLogController {
         }
         // 权限: 非 admin 时链路上任一记录不属于本人即拒绝(消息表由同一会话写入, 无需重复校验)
         if (!StpUtil.hasRole("admin")
-                && chain.stream().anyMatch(l -> !currentUserId().equals(l.getUserId()))) {
+                && chain.stream().anyMatch(l -> !UserContextUtils.currentUserId().equals(l.getUserId()))) {
             throw new BusinessException("无权查看该记录");
         }
 
@@ -114,7 +115,7 @@ public class LlmLogController {
     public R<Map<String, Object>> stats() {
         QueryWrapper<LlmCallLog> wrapper = new QueryWrapper<>();
         if (!StpUtil.hasRole("admin")) {
-            wrapper.eq("user_id", currentUserId());
+            wrapper.eq("user_id", UserContextUtils.currentUserId());
         }
         wrapper.select(
                 "COUNT(*) AS `totalCalls`",
@@ -139,7 +140,5 @@ public class LlmLogController {
     }
 
     /** 当前登录用户id */
-    private Long currentUserId() {
-        return Long.valueOf(StpUtil.getLoginIdAsString());
-    }
+
 }

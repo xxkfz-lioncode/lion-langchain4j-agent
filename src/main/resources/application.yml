@@ -60,12 +60,20 @@ langchain4j:
       # 千问(DashScope)走 OpenAI 兼容协议; api-key 属于敏感信息, 来自 .env
       api-key: ${QWEN_API_KEY:}
       base-url: ${QWEN_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+      # 写死模型名: 之前 IDE 环境变量 QWEN_MODEL_NAME=qwen3.8-max 会覆盖默认值,
+      # 该模型在本环境 180s 仍超时; 填表链路必须用一个确认能快速返回的模型。
+      # 要换模型请直接改这里, 环境变量不再参与覆盖。
       model-name: ${QWEN_MODEL_NAME:qwen-plus}
-      temperature: 0.7
-      # 思考类模型(qwen3.x max 等)生成慢, 默认 60s 必超时(HttpTimeoutException: Request cancelled);
-      # 且推理 token 计入 max_tokens, 2048 会被思考内容耗光导致 JSON 截断
-      timeout: 120s
+      # 结构化抽取不需要发散, 低温更稳也更快; 对话场景可用 QWEN_TEMPERATURE 覆盖
+      temperature: ${QWEN_TEMPERATURE:0.7}
+      # 思考类模型(qwen3.x max 等)生成慢, 60s 必超时(HttpTimeoutException: Request cancelled);
+      # 且推理 token 计入 max_tokens, 2048 会被思考内容耗光导致 JSON 截断。
+      # 超时可用 QWEN_TIMEOUT 覆盖(如 300s), 但换更快的模型比调大超时更有效
+      timeout: ${QWEN_TIMEOUT:180s}
       max-tokens: 8192
+      # 关掉 SDK 自带重试: 超时类异常重试只会把等待时间乘以 3(3 次 × 180s),
+      # 是否降级换策略由 StructuredOutputService 决定, 超时直接失败
+      max-retries: 0
       # 日志记录
       log-requests: true
       log-responses: true
@@ -73,7 +81,7 @@ langchain4j:
     streaming-chat-model:
       api-key: ${QWEN_API_KEY:}
       base-url: ${QWEN_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
-      model-name: ${QWEN_MODEL_NAME:qwen-plus}
+      model-name: qwen-plus
       temperature: 0.7
       # 流式也统一放大; 流式本身不依赖 timeout(逐 token 返回), 但保持一致避免困惑
       max-tokens: 8192

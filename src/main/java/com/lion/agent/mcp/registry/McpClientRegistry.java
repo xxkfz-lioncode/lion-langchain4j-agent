@@ -3,6 +3,7 @@ package com.lion.agent.mcp.registry;
 import cn.hutool.core.lang.TypeReference;
 import cn.hutool.json.JSONException;
 import cn.hutool.json.JSONUtil;
+import com.lion.agent.common.util.ThrowableUtils;
 import com.lion.agent.mcp.entity.McpServiceEntity;
 import com.lion.agent.model.ModelKeyCipher;
 import dev.langchain4j.agent.tool.ToolSpecification;
@@ -121,7 +122,7 @@ public class McpClientRegistry {
             h.client().checkHealth();
             return new PingResult(PingResult.Status.OK, null);
         } catch (Exception ex) {
-            return new PingResult(PingResult.Status.FAIL, rootMessage(ex));
+            return new PingResult(PingResult.Status.FAIL, ThrowableUtils.rootMessage(ex));
         }
     }
 
@@ -129,14 +130,6 @@ public class McpClientRegistry {
     public McpClient rebuild(McpServiceEntity e) {
         invalidate(e.getId());
         return getOrCreate(e);
-    }
-
-    private static String rootMessage(Throwable t) {
-        Throwable cur = t;
-        while (cur.getCause() != null && cur.getCause() != cur) {
-            cur = cur.getCause();
-        }
-        return cur.getMessage() == null ? cur.getClass().getSimpleName() : cur.getMessage();
     }
 
     /** 已缓存客户端的工具列表(未连接则先连接) */

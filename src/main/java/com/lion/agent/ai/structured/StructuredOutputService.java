@@ -78,16 +78,27 @@ public class StructuredOutputService {
      * <p>
      * 适用: 不确定当前模型/供应商是否支持 json_schema 时首选这个,
      * 跑不通就自动降到提示词+JSON Mode, 再不行就用纯提示词。
+     * <p>
+     * 例外: <b>超时类异常不降级</b>。超时是模型侧没返回, 换结构化方式只会再等一个 timeout,
+     * 三种方式叠加能把一次请求拖到十几分钟; 这里直接抛出, 让调用方立刻拿到结论。
      */
     public <T> FallbackResult<T> extractWithFallback(String input, StructuredTarget<T> target) {
-        StructuredOutputStrategy current = StructuredOutputStrategy.JSON_SCHEMA;
+        // 默认从 JSON_MODE 起步, 而不是 JSON Schema:
+        // DashScope OpenAI 兼容模式对 json_schema 支持不稳定, 28 字段的大 schema 既容易超时
+        // 又可能因不支持被拒; JSON_MODE 才是本项目实测稳定的主力方式, 省掉一次无谓的等待。
+        StructuredOutputStrategy current = StructuredOutputStrategy.JSON_MODE;
         List<String> failures = new ArrayList<>();
         while (true) {
             try {
                 T value = extract(input, target, current);
                 return new FallbackResult<>(value, current, List.copyOf(failures));
             } catch (Exception e) {
-                failures.add(current.label() + ": " + e.getMessage());
+                String reason = rootMessage(e);
+                failures.add(current.label() + ": " + reason);
+                if (isTimeout(e)) {
+                    log.warn("[结构化输出] 方式[{}]模型响应超时({}), 不再降级重试", current.label(), reason);
+                    throw new BusinessException(timeoutTip(reason));
+                }
                 log.warn("[结构化输出] 方式[{}]失败, 准备降级: {}", current.label(), e.toString());
                 if (!current.hasFallback()) {
                     throw new BusinessException("三种方式全部失败: " + String.join(" | ", failures));
@@ -95,6 +106,51 @@ public class StructuredOutputService {
                 current = current.fallback();
             }
         }
+    }
+
+    /**
+     * 是否为超时类异常。
+     * <p>
+     * 沿 cause 链判断且按类名匹配, 不直接 import 异常类型: 模型 SDK 升级会改异常位置,
+     * 而 "Request cancelled"(JDK HttpClient 超时后取消请求) 这个特征是稳定的。
+     */
+    private static boolean isTimeout(Throwable e) {
+        Throwable cur = e;
+        for (int depth = 0; cur != null && depth < 10; depth++) {
+            String name = cur.getClass().getName();
+            if (name.endsWith("TimeoutException") || name.endsWith("HttpTimeoutException")) {
+                return true;
+            }
+            String msg = cur.getMessage();
+            if (msg != null && (msg.contains("Request cancelled") || msg.contains("timed out"))) {
+                return true;
+            }
+            if (cur.getCause() == cur) {
+                break;
+            }
+            cur = cur.getCause();
+        }
+        return false;
+    }
+
+    /** 取最内层可读原因, 比 e.toString() 少一层类名包装 */
+    private static String rootMessage(Throwable e) {
+        String msg = e.getMessage();
+        Throwable cur = e;
+        while (cur.getCause() != null && cur.getCause() != cur) {
+            cur = cur.getCause();
+            if (cur.getMessage() != null && !cur.getMessage().isBlank()) {
+                msg = cur.getMessage();
+            }
+        }
+        return msg == null ? e.getClass().getSimpleName() : msg;
+    }
+
+    private static String timeoutTip(String reason) {
+        return "模型响应超时(" + reason + ")。已停止继续重试, 请任选一种处理: "
+                + "1) 改用更快的模型, 如 QWEN_MODEL_NAME=qwen-plus; "
+                + "2) 调大超时, 如 QWEN_TIMEOUT=300s; "
+                + "3) 若使用思考类模型, 关闭思考模式(enable_thinking=false)后重试。";
     }
 
     /** 当前已注册的方式 */

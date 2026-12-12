@@ -6,7 +6,8 @@ import { useAuthStore } from '@/stores/auth'
 const request = axios.create({
   // 默认空走 Vite 代理; 直连模式可在 .env 中配置 VITE_API_BASE_URL
   baseURL: import.meta.env.VITE_API_BASE_URL || '',
-  timeout: 120000 // 千问生成耗时可能较长
+  // 需大于后端模型超时(QWEN_TIMEOUT 默认 180s), 否则前端先断开会把后端仍在重试的请求误报成「请求超时」
+  timeout: 200000
 })
 
 // 请求拦截: 携带 Sa-Token(请求头名与后端 sa-token.token-name 保持一致)

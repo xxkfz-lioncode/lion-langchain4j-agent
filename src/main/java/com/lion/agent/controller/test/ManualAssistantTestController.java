@@ -1,6 +1,7 @@
 package com.lion.agent.controller.test;
 
 import com.lion.agent.ai.assistant.ManualAssistant;
+import com.lion.agent.common.util.SseUtils;
 import dev.langchain4j.service.TokenStream;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -13,7 +14,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
-import java.io.IOException;
 
 /**
  * 编程式助手联调测试接口(免登录): 测试 {@link ManualAssistant} 手工装配的 AiServices。
@@ -56,9 +56,9 @@ public class ManualAssistantTestController {
         try {
             TokenStream tokenStream = manualAssistant.chatStream("", msg);
             tokenStream
-                    .onPartialResponse(partial -> send(emitter, partial))
+                    .onPartialResponse(partial -> SseUtils.send(emitter, partial))
                     .onCompleteResponse(response -> {
-                        send(emitter, STREAM_DONE);
+                        SseUtils.send(emitter, STREAM_DONE);
                         emitter.complete();
                     })
                     .onError(emitter::completeWithError)
@@ -69,12 +69,4 @@ public class ManualAssistantTestController {
         return emitter;
     }
 
-    /** 向 SSE 连接写入一个 data 事件; 连接断开时终止整个流 */
-    private void send(SseEmitter emitter, String data) {
-        try {
-            emitter.send(SseEmitter.event().data(data));
-        } catch (IOException e) {
-            emitter.completeWithError(e);
-        }
-    }
 }

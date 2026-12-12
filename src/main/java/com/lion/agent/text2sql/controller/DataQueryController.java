@@ -1,11 +1,12 @@
 package com.lion.agent.text2sql.controller;
 
-import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.json.JSONConfig;
 import cn.hutool.json.JSONUtil;
 import com.lion.agent.text2sql.pipeline.StepMeta;
 import com.lion.agent.common.PageResult;
 import com.lion.agent.common.R;
+import com.lion.agent.common.util.SseUtils;
+import com.lion.agent.common.util.UserContextUtils;
 import com.lion.agent.text2sql.pojo.dto.FeedbackRequest;
 import com.lion.agent.text2sql.pojo.dto.Text2SqlQuery;
 import com.lion.agent.text2sql.pojo.vo.BadCaseVO;
@@ -84,7 +85,7 @@ public class DataQueryController {
         if (!StringUtils.hasText(question)) {
             throw new IllegalArgumentException("问题不能为空");
         }
-        Long userId = currentUserId();
+        Long userId = UserContextUtils.currentUserId();
         Text2SqlQuery query = new Text2SqlQuery();
         query.setQuestion(question.trim());
         query.setConversationId(conversationId);
@@ -97,7 +98,7 @@ public class DataQueryController {
             } catch (Exception e) {
                 sendJson(emitter, "{\"type\":\"error\",\"errorType\":\"ERROR\",\"message\":"
                         + quote(e.getMessage()) + "}");
-                send(emitter, STREAM_DONE);
+                SseUtils.send(emitter, STREAM_DONE);
                 emitter.complete();
             }
         }, "text2sql-stream-" + System.currentTimeMillis()).start();
@@ -110,7 +111,7 @@ public class DataQueryController {
     @Operation(summary = "同步问数", description = "阻塞式返回完整结果; 失败/澄清也会以结果体返回")
     @PostMapping("/query")
     public R<Text2SqlResult> query(@RequestBody @Valid Text2SqlQuery query) {
-        Long userId = currentUserId();
+        Long userId = UserContextUtils.currentUserId();
         Text2SqlResult result = dataQueryService.query(query, userId);
         return R.ok(result);
     }
@@ -153,7 +154,7 @@ public class DataQueryController {
     @Operation(summary = "提交反馈", description = "对某次问数结果点赞/点踩, 踩时可附纠错 SQL")
     @PostMapping("/feedback")
     public R<Void> feedback(@RequestBody @Valid FeedbackRequest request) {
-        feedbackService.submit(request, currentUserId());
+        feedbackService.submit(request, UserContextUtils.currentUserId());
         return R.ok();
     }
 
@@ -234,7 +235,7 @@ public class DataQueryController {
                 sendJson(emitter, "{\"type\":\"error\",\"errorType\":\"ERROR\",\"message\":"
                         + quote("结果序列化失败: " + e.getMessage()) + "}");
             }
-            send(emitter, STREAM_DONE);
+            SseUtils.send(emitter, STREAM_DONE);
             emitter.complete();
         }
 
@@ -242,21 +243,13 @@ public class DataQueryController {
         public void onError(String errorType, String message) {
             sendJson(emitter, "{\"type\":\"error\",\"errorType\":" + quote(errorType)
                     + ",\"message\":" + quote(message) + "}");
-            send(emitter, STREAM_DONE);
+            SseUtils.send(emitter, STREAM_DONE);
             emitter.complete();
         }
     }
 
-    private static void send(SseEmitter emitter, String data) {
-        try {
-            emitter.send(SseEmitter.event().data(data));
-        } catch (IOException e) {
-            emitter.completeWithError(e);
-        }
-    }
-
     private static void sendJson(SseEmitter emitter, String json) {
-        send(emitter, json);
+        SseUtils.send(emitter, json);
     }
 
     /** 极简 JSON 字符串转义(仅用于拼接进度/错误文案) */
@@ -285,7 +278,4 @@ public class DataQueryController {
         return sb.append('"').toString();
     }
 
-    private Long currentUserId() {
-        return Long.valueOf(StpUtil.getLoginIdAsString());
-    }
 }

@@ -17,8 +17,9 @@ package com.lion.agent.ai.structured;
  * 为什么还要保留后两种: 并非所有模型/供应商都支持 json_schema。官方列举的支持方包括
  * OpenAI、Azure OpenAI、Amazon Bedrock、Google AI Gemini、Mistral、Ollama 等;
  * 项目当前用的千问(DashScope OpenAI 兼容模式)对 json_object 支持良好,
- * 对 json_schema 则要看具体模型, 因此 {@link StructuredOutputService#extractWithFallback}
- * 提供了按本枚举顺序自动降级的能力。
+ * 对 json_schema 则要看具体模型且大 schema 容易超时, 因此
+ * {@link StructuredOutputService#extractWithFallback} 默认从 JSON_MODE 起步,
+ * JSON_SCHEMA 只保留给显式指定的场景(如结构化输出测试页), 不参与自动降级。
  */
 public enum StructuredOutputStrategy {
 
@@ -54,7 +55,7 @@ public enum StructuredOutputStrategy {
         return this != PROMPT_ONLY;
     }
 
-    /** 降级链: JSON_SCHEMA -> JSON_MODE -> PROMPT_ONLY; 最低档返回自身 */
+    /** 降级链: JSON_MODE -> PROMPT_ONLY; JSON_SCHEMA 不参与自动降级, 最低档返回自身 */
     public StructuredOutputStrategy fallback() {
         return switch (this) {
             case JSON_SCHEMA -> JSON_MODE;

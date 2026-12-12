@@ -1,6 +1,5 @@
 package com.lion.agent.mcp.service.impl;
 
-import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -9,6 +8,8 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lion.agent.ai.observability.LlmCallContext;
 import com.lion.agent.common.PageResult;
 import com.lion.agent.common.exception.BusinessException;
+import com.lion.agent.common.util.ThrowableUtils;
+import com.lion.agent.common.util.UserContextUtils;
 import com.lion.agent.mcp.converter.McpServiceConverter;
 import com.lion.agent.mcp.dto.McpServiceDTO;
 import com.lion.agent.mcp.entity.McpServiceEntity;
@@ -121,7 +122,7 @@ public class McpServiceServiceImpl implements McpServiceService {
         e.setEnabled(dto.getEnabled() == null ? 1 : dto.getEnabled());
         e.setPatrolEnabled(dto.getPatrolEnabled() == null ? 1 : dto.getPatrolEnabled());
         e.setConsecutiveFailures(0);
-        e.setCreateBy(currentUserId());
+        e.setCreateBy(UserContextUtils.currentUserIdOrNull());
         e.setCreateTime(LocalDateTime.now());
         e.setUpdateTime(e.getCreateTime());
         validateConnectionConfig(e);
@@ -443,23 +444,6 @@ public class McpServiceServiceImpl implements McpServiceService {
         try { return Double.parseDouble(String.valueOf(v).trim()); } catch (Exception e) { return 1.0; }
     }
 
-    private Long currentUserId() {
-        try {
-            return StpUtil.getLoginIdAsLong();
-        } catch (Exception ex) {
-            return null;
-        }
-    }
-
-    private String rootMessage(Throwable t) {
-        Throwable cur = t;
-        while (cur.getCause() != null && cur.getCause() != cur) {
-            cur = cur.getCause();
-        }
-        // 注意回退到最深层异常自身的类名(如 UnresolvedAddressException 的 message 为 null,
-        // 之前误取最外层类名, 页面只会显示 "RuntimeException")
-        return cur.getMessage() == null ? cur.getClass().getSimpleName() : cur.getMessage();
-    }
 
     /** 拼接整条 cause 链(类名+消息)用于关键词匹配, 避免只看最深层丢失上层上下文 */
     private String chainText(Throwable t) {
@@ -477,7 +461,7 @@ public class McpServiceServiceImpl implements McpServiceService {
      * "Received fatal alert: unrecognized_name" 这类 JVM 黑话。原始文本保留在括号内便于运维对照日志。
      */
     private String friendlyError(Throwable t) {
-        String raw = rootMessage(t);
+        String raw = ThrowableUtils.rootMessage(t);
         String lower = chainText(t);
         String hint;
         if (lower.contains("unresolvedaddress") || lower.contains("unknownhost") || lower.contains("name or service not known")) {

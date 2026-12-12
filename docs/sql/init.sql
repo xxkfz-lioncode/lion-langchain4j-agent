@@ -505,3 +505,186 @@ CREATE TABLE IF NOT EXISTS t_mcp_service (
 --   ADD COLUMN patrol_enabled TINYINT NOT NULL DEFAULT 1 COMMENT '健康巡检开关: 1 开 / 0 关',
 --   ADD COLUMN consecutive_failures INT NOT NULL DEFAULT 0 COMMENT '巡检连续失败次数',
 --   ADD COLUMN last_patrol_time DATETIME NULL COMMENT '最近巡检时间(系统定时)';
+
+-- ============================================================
+-- 智能填表: 表单模板 + 抽取任务
+-- 通用引擎只认「字段定义」, 不认识任何业务实体; 新增表单 = 插一条模板。
+-- fields_json 结构: [{key,label,type,format,required,hint,options,rules}]
+-- type(基础类型): string / text / number / decimal / date / boolean / enum
+-- format(格式约束, 仅文本类可用): phone / email / url / idcard / creditcode
+-- rules(约束数组, 可叠加): {kind:pattern|length|range|cross, ...}
+--   例: 手机号 = "type":"string" + "format":"phone", 不再作为独立类型
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS t_form_template (
+  id               BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+  code             VARCHAR(64)  NOT NULL COMMENT '模板编码(唯一, 调用方据此选择表单)',
+  name             VARCHAR(64)  NOT NULL COMMENT '模板名称',
+  description      VARCHAR(500) NULL COMMENT '用途说明',
+  category         VARCHAR(32)  NOT NULL DEFAULT '通用' COMMENT '分类(售后/财务/人事/通用)',
+  fields_json      LONGTEXT     NOT NULL COMMENT '字段定义 JSON 数组',
+  enabled          TINYINT      NOT NULL DEFAULT 1 COMMENT '1 启用 / 0 停用',
+  create_by        BIGINT       NULL COMMENT '创建人(预置数据为空, 不影响权限)',
+  create_time      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  update_time      DATETIME     NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_form_tpl_code (code),
+  KEY idx_form_tpl_category (category)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='智能填表-表单模板';
+
+CREATE TABLE IF NOT EXISTS t_form_fill_task (
+  id               BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+  user_id          BIGINT       NOT NULL COMMENT '归属用户',
+  template_id      BIGINT       NULL COMMENT '模板 id(内联字段定义时为空)',
+  template_code    VARCHAR(64)  NULL COMMENT '模板编码快照',
+  template_name    VARCHAR(64)  NULL COMMENT '模板名称快照',
+  input_type       VARCHAR(16)  NOT NULL DEFAULT 'TEXT' COMMENT '素材类型: TEXT / IMAGE',
+  input_text       LONGTEXT     NULL COMMENT '送入模型的文本(图片为 VL 识别结果)',
+  status           VARCHAR(16)  NOT NULL DEFAULT 'PENDING' COMMENT 'EXTRACTED / CONFIRMED / CANCELLED / FAILED',
+  field_json       LONGTEXT     NULL COMMENT '字段明细(值/置信度/来源/状态)',
+  result_json      LONGTEXT     NULL COMMENT '用户确认后的最终值',
+  strategy         VARCHAR(32)  NULL COMMENT '实际生效的结构化输出策略',
+  cost_ms          INT          NOT NULL DEFAULT 0 COMMENT '抽取耗时(毫秒)',
+  token_used       INT          NOT NULL DEFAULT 0 COMMENT 'Token 消耗(估算, 来自 llm_call_log 同源监听器为空时记 0)',
+  error_msg        VARCHAR(500) NULL COMMENT '失败原因',
+  create_time      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  update_time      DATETIME     NULL,
+  PRIMARY KEY (id),
+  KEY idx_form_task_user (user_id),
+  KEY idx_form_task_status (status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='智能填表-抽取任务';
+
+-- 预置示例模板(开箱可用; 与页面新建的模板无差别, 可随意编辑/删除)
+INSERT INTO t_form_template (code, name, description, category, fields_json) VALUES
+('after_sale_ticket', '售后工单', '从客户聊天记录或截图中提取工单要素', '售后', '[
+  {"key":"customer_name","label":"客户姓名","type":"string","required":true,"hint":"客户或联系人姓名"},
+  {"key":"phone","label":"手机号","type":"string","format":"phone","required":true},
+  {"key":"order_no","label":"订单号","type":"string","required":true},
+  {"key":"product","label":"商品","type":"string"},
+  {"key":"issue_type","label":"问题类型","type":"enum","options":["物流问题","质量问题","客服态度","价格问题","其他"]},
+  {"key":"urgency","label":"紧急度","type":"enum","options":["高","中","低"]},
+  {"key":"demand","label":"客户诉求","type":"text"}
+]')
+ON DUPLICATE KEY UPDATE code = code;  -- 已存在则原样保留, 不覆盖页面上改过的内容
+
+INSERT INTO t_form_template (code, name, description, category, fields_json) VALUES
+('invoice_claim', '发票报销', '从发票照片或票面文字中提取报销要素', '财务', '[
+  {"key":"invoice_no","label":"发票号码","type":"string","required":true},
+  {"key":"invoice_date","label":"开票日期","type":"date","required":true},
+  {"key":"amount","label":"价税合计","type":"decimal","required":true},
+  {"key":"tax_amount","label":"税额","type":"decimal"},
+  {"key":"seller","label":"销售方","type":"string"},
+  {"key":"tax_no","label":"纳税人识别号","type":"string"}
+]')
+ON DUPLICATE KEY UPDATE code = code;  -- 已存在则原样保留, 不覆盖页面上改过的内容
+
+INSERT INTO t_form_template (code, name, description, category, fields_json) VALUES
+('customer_profile', '客户资料登记', '从名片或资质文件中提取客户主数据', '人事', '[
+  {"key":"company","label":"公司名称","type":"string","required":true},
+  {"key":"contact","label":"联系人","type":"string","required":true},
+  {"key":"title","label":"职位","type":"string"},
+  {"key":"phone","label":"电话","type":"string","format":"phone"},
+  {"key":"email","label":"邮箱","type":"string","format":"email"},
+  {"key":"credit_code","label":"统一信用代码","type":"string","format":"creditcode"}
+]')
+ON DUPLICATE KEY UPDATE code = code;  -- 已存在则原样保留, 不覆盖页面上改过的内容
+
+-- 约束能力演示模板: 一份模板覆盖全部规则类型
+--   格式  : phone / email / url / idcard / creditcode
+--   长度  : min+max、仅 min、仅 max
+--   区间  : 数值区间、日期区间、仅下界
+--   正则  : pattern + 自定义提示语
+--   跨字段: lt / lte / gt / gte / eq / ne 六种比较符, 且构成无环依赖图
+-- 转义说明: 正则里的 \d 在本文件中写作 4 个反斜杠 —— MySQL 字符串吞掉一层、
+--           JSON 解析再吞掉一层, 最终 Java 拿到的是 \d; 手工复制到别处时勿删减。
+INSERT INTO t_form_template (code, name, description, category, fields_json) VALUES
+('purchase_contract', '采购合同要素登记', '约束能力演示模板: 覆盖手机号/邮箱/网址/身份证/信用代码五种格式、长度、数值与日期区间、正则、跨字段六种比较符', '财务', '[
+  {"key":"contract_no","label":"合同编号","type":"string","required":true,
+   "hint":"取合同首页右上角编号，形如 HT-2026-0001",
+   "rules":[
+     {"kind":"pattern","pattern":"^HT-\\\\d{4}-\\\\d{4}$","message":"合同编号应为 HT-年份-四位序号"},
+     {"kind":"length","minLength":12,"maxLength":12}
+   ]},
+  {"key":"original_no","label":"原合同编号","type":"string",
+   "hint":"续签或变更时填原合同编号，首次签订留空",
+   "rules":[{"kind":"cross","field":"contract_no","op":"ne","message":"原合同编号不能与本合同编号相同"}]},
+  {"key":"contract_name","label":"合同名称","type":"string","required":true,
+   "hint":"取合同标题全文，不要取正文里的简称",
+   "rules":[{"kind":"length","minLength":4,"maxLength":60}]},
+  {"key":"contract_type","label":"合同类型","type":"enum","required":true,
+   "hint":"按合同性质归类，判断不了选「框架协议」",
+   "options":["采购合同","服务合同","租赁合同","框架协议"]},
+  {"key":"owner_dept","label":"归口部门","type":"string","required":true,
+   "hint":"我方承办部门名称",
+   "rules":[{"kind":"length","maxLength":20,"message":"部门名称不超过 20 字"}]},
+  {"key":"supplier_name","label":"供应商名称","type":"string","required":true,
+   "hint":"取乙方全称，与营业执照一致",
+   "rules":[{"kind":"length","minLength":2,"maxLength":50}]},
+  {"key":"supplier_phone","label":"供应商电话","type":"string","format":"phone","required":true,
+   "hint":"取合同落款处的联系电话，座机请带区号"},
+  {"key":"supplier_email","label":"供应商邮箱","type":"string","format":"email",
+   "hint":"取通知条款中约定的邮箱"},
+  {"key":"supplier_site","label":"供应商官网","type":"string","format":"url",
+   "hint":"合同附件或名片中的网址，没有就留空"},
+  {"key":"credit_code","label":"统一社会信用代码","type":"string","format":"creditcode","required":true,
+   "hint":"18 位，取营业执照或合同抬头下方"},
+  {"key":"legal_idcard","label":"法人身份证号","type":"string","format":"idcard",
+   "hint":"仅在授权文件中有则填，否则留空"},
+  {"key":"contact_name","label":"联系人","type":"string","required":true,
+   "hint":"乙方项目对接人姓名",
+   "rules":[{"kind":"length","minLength":2}]},
+  {"key":"contact_phone","label":"联系人手机","type":"string","format":"phone",
+   "hint":"11 位手机号，优先取签字页手写号码"},
+  {"key":"sign_date","label":"签订日期","type":"date","required":true,
+   "hint":"双方最后签字盖章的日期，格式 YYYY-MM-DD",
+   "rules":[{"kind":"range","min":"2024-01-01","max":"2030-12-31"}]},
+  {"key":"start_date","label":"生效日期","type":"date","required":true,
+   "hint":"合同约定的生效日；未约定则等于签订日期",
+   "rules":[{"kind":"cross","field":"end_date","op":"lte","message":"生效日期不能晚于到期日期"}]},
+  {"key":"end_date","label":"到期日期","type":"date","required":true,
+   "hint":"合同终止日；长期合同留空"},
+  {"key":"delivery_date","label":"交货日期","type":"date",
+   "hint":"约定的交付完成日",
+   "rules":[
+     {"kind":"cross","field":"start_date","op":"gte","message":"交货日期不能早于生效日期"},
+     {"kind":"cross","field":"arrival_date","op":"eq","message":"交货日期应与到货日期为同一天"}
+   ]},
+  {"key":"arrival_date","label":"到货日期","type":"date",
+   "hint":"实际签收日，取签收单日期"},
+  {"key":"accept_date","label":"验收日期","type":"date",
+   "hint":"验收单签署日",
+   "rules":[{"kind":"cross","field":"delivery_date","op":"gte","message":"验收日期不能早于交货日期"}]},
+  {"key":"warranty_end","label":"质保到期","type":"date",
+   "hint":"质保期截止日；无质保条款留空",
+   "rules":[
+     {"kind":"cross","field":"accept_date","op":"gt","message":"质保到期应晚于验收日期"},
+     {"kind":"range","min":"2024-01-01","message":"质保到期不早于 2024-01-01"}
+   ]},
+  {"key":"amount","label":"合同金额(元)","type":"decimal","required":true,
+   "hint":"不含税金额，去掉千分位与货币符号",
+   "rules":[{"kind":"range","min":"0.01","max":"100000000","message":"合同金额应在 0.01 ~ 1 亿元之间"}]},
+  {"key":"tax_rate","label":"税率(%)","type":"number",
+   "hint":"如 13 表示 13%，不要带百分号",
+   "rules":[{"kind":"range","min":"0","max":"13"}]},
+  {"key":"tax_amount","label":"税额(元)","type":"decimal",
+   "hint":"增值税额，通常等于金额×税率",
+   "rules":[
+     {"kind":"range","min":"0.01"},
+     {"kind":"cross","field":"amount","op":"lt","message":"税额应小于合同金额"}
+   ]},
+  {"key":"total_amount","label":"价税合计(元)","type":"decimal",
+   "hint":"含税总价，取大写金额对应的小写",
+   "rules":[{"kind":"cross","field":"amount","op":"gte","message":"价税合计不应小于合同金额"}]},
+  {"key":"payment_days","label":"付款账期(天)","type":"number",
+   "hint":"验收合格后多少天内付款",
+   "rules":[{"kind":"range","min":"1","max":"180"}]},
+  {"key":"is_framework","label":"是否框架合同","type":"boolean",
+   "hint":"只约定合作框架、不约定具体数量的填「是」"},
+  {"key":"invoice_type","label":"发票类型","type":"enum",
+   "hint":"按付款条款约定填写",
+   "options":["增值税专用发票","增值税普通发票","电子发票","无需发票"]},
+  {"key":"remark","label":"备注","type":"text",
+   "hint":"特殊条款摘要，如违约金比例、争议解决方式",
+   "rules":[{"kind":"length","maxLength":500}]}
+]')
+ON DUPLICATE KEY UPDATE code = code;  -- 已存在则原样保留, 不覆盖页面上改过的内容
