@@ -27,6 +27,9 @@ public class ChatConversationEntity {
     /** 会话标题 */
     private String title;
 
+    /** 业务类型: chat=通用对话, ops=智能运维(两类会话列表互相隔离) */
+    private String bizType;
+
     /** 创建时间(数据库自动维护) */
     private LocalDateTime createTime;
 

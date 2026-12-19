@@ -46,14 +46,14 @@ public class ConversationController {
     @Operation(summary = "当前用户的会话列表", description = "按更新时间倒序")
     @GetMapping("/conversations")
     public R<List<ConversationVO>> conversations() {
-        return R.ok(conversationService.list(UserContextUtils.currentUserId()));
+        return R.ok(conversationService.list(UserContextUtils.currentUserId(), ChatUtils.BIZ_CHAT));
     }
 
     /** 新建会话(默认标题"新对话") */
     @Operation(summary = "新建会话", description = "默认标题\"新对话\"")
     @PostMapping("/conversations")
     public R<ConversationVO> createConversation() {
-        return R.ok(conversationService.create(UserContextUtils.currentUserId()));
+        return R.ok(conversationService.create(UserContextUtils.currentUserId(), ChatUtils.BIZ_CHAT));
     }
 
     /**
@@ -65,7 +65,7 @@ public class ConversationController {
             @Parameter(description = "会话id", required = true, example = "1")
             @PathVariable("id") Long conversationId) {
         Long userId = UserContextUtils.currentUserId();
-        if (conversationService.delete(userId, conversationId)) {
+        if (conversationService.delete(userId, conversationId, ChatUtils.BIZ_CHAT)) {
             chatService.clear(ChatUtils.memoryId(userId, conversationId));
         }
         return R.ok();

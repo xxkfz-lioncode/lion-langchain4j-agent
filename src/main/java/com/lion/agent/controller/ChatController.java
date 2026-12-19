@@ -124,7 +124,7 @@ public class ChatController {
     /** 会话为空时自动新建, 保证始终返回一个有效会话id */
     private Long ensureConversation(Long userId, Long conversationId) {
         if (conversationId == null) {
-            return conversationService.create(userId).getId();
+            return conversationService.create(userId, ChatUtils.BIZ_CHAT).getId();
         }
         return conversationId;
     }

@@ -1,11 +1,12 @@
 package com.lion.agent.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.lion.agent.pojo.vo.ConversationVO;
-import com.lion.agent.pojo.entity.ChatConversationEntity;
-import com.lion.agent.mapper.ChatConversationMapper;
-import com.lion.agent.service.ConversationService;
 import com.lion.agent.common.converter.ConversationConverter;
+import com.lion.agent.common.util.ChatUtils;
+import com.lion.agent.mapper.ChatConversationMapper;
+import com.lion.agent.pojo.entity.ChatConversationEntity;
+import com.lion.agent.pojo.vo.ConversationVO;
+import com.lion.agent.service.ConversationService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -13,7 +14,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 /**
- * 会话服务实现(基于 chat_conversation 表)
+ * 会话服务实现(基于 chat_conversation 表, 按 biz_type 隔离业务)
  */
 @RequiredArgsConstructor
 @Service
@@ -30,30 +31,33 @@ public class ConversationServiceImpl implements ConversationService {
     private final ConversationConverter conversationConverter;
 
     @Override
-    public List<ConversationVO> list(Long userId) {
+    public List<ConversationVO> list(Long userId, String bizType) {
         List<ChatConversationEntity> rows = conversationMapper.selectList(
                 new LambdaQueryWrapper<ChatConversationEntity>()
                         .eq(ChatConversationEntity::getUserId, userId)
+                        .eq(ChatConversationEntity::getBizType, bizType)
                         .orderByDesc(ChatConversationEntity::getUpdateTime));
         return rows.stream().map(conversationConverter::toVO).collect(Collectors.toList());
     }
 
     @Override
-    public ConversationVO create(Long userId) {
+    public ConversationVO create(Long userId, String bizType) {
         ChatConversationEntity entity = new ChatConversationEntity();
         entity.setUserId(userId);
         entity.setTitle(DEFAULT_TITLE);
+        entity.setBizType(bizType == null ? ChatUtils.BIZ_CHAT : bizType);
         conversationMapper.insert(entity);
         // 重新查询一次以拿到数据库自动生成的 create_time / update_time
         return conversationConverter.toVO(conversationMapper.selectById(entity.getId()));
     }
 
     @Override
-    public boolean delete(Long userId, Long conversationId) {
+    public boolean delete(Long userId, Long conversationId, String bizType) {
         int rows = conversationMapper.delete(
                 new LambdaQueryWrapper<ChatConversationEntity>()
                         .eq(ChatConversationEntity::getId, conversationId)
-                        .eq(ChatConversationEntity::getUserId, userId));
+                        .eq(ChatConversationEntity::getUserId, userId)
+                        .eq(ChatConversationEntity::getBizType, bizType));
         return rows > 0;
     }
 

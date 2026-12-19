@@ -12,11 +12,18 @@
           <span class="live-tag"><i></i> LIVE</span>
         </div>
         <div class="header-right">
+          <el-button size="small" @click="historyVisible = true" class="header-btn">
+            <el-icon><Clock /></el-icon>&nbsp;历史
+            <span v-if="sessions.length" class="history-count">{{ sessions.length }}</span>
+          </el-button>
+          <el-button size="small" @click="handleNew" :disabled="loading" class="header-btn">
+            <el-icon><Plus /></el-icon>&nbsp;新对话
+          </el-button>
           <el-button size="small" :loading="statusLoading" @click="loadStatus" class="header-btn">
             <el-icon><Refresh /></el-icon>&nbsp;刷新
           </el-button>
           <el-button size="small" :disabled="loading" @click="handleClear" class="header-btn">
-            <el-icon><Brush /></el-icon>&nbsp;清空会话
+            <el-icon><Brush /></el-icon>&nbsp;清空
           </el-button>
         </div>
       </div>
@@ -132,6 +139,33 @@
         </div>
       </div>
     </footer>
+
+    <!-- ============ 历史会话抽屉 ============ -->
+    <el-drawer v-model="historyVisible" title="运维会话历史" direction="ltr" size="340px" class="ops-history-drawer">
+      <div class="hist-top">
+        <el-button type="primary" size="small" class="hist-new" @click="handleNew()">
+          <el-icon><Plus /></el-icon> 新建会话
+        </el-button>
+      </div>
+      <el-scrollbar class="hist-list">
+        <div
+          v-for="s in sessions"
+          :key="s.id"
+          class="hist-item"
+          :class="{ active: s.id === currentId }"
+          @click="switchSession(s.id)"
+        >
+          <div class="hist-ico"><el-icon><ChatDotRound /></el-icon></div>
+          <div class="hist-info">
+            <div class="hist-title">{{ s.title }}</div>
+            <div class="hist-time">{{ formatTime(s.updateTime) }}</div>
+          </div>
+          <el-icon class="hist-del" @click.stop="handleDeleteSession(s)"><Delete /></el-icon>
+        </div>
+        <div v-if="!sessions.length" class="hist-empty">暂无会话</div>
+      </el-scrollbar>
+      <div class="hist-foot">共 {{ sessions.length }} 个会话 · 数据已持久化到数据库</div>
+    </el-drawer>
   </div>
 </template>
 
@@ -140,17 +174,27 @@ import { ref, nextTick, onMounted, computed } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Monitor, Brush, User, Lock, Promotion, Warning, DataLine, Document,
-  Refresh, Connection, Cpu, PieChart, Right, DocumentCopy, Download
+  Refresh, Connection, Cpu, PieChart, Right, DocumentCopy, Download,
+  Clock, Plus, Delete, ChatDotRound
 } from '@element-plus/icons-vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
-import { opsAsk, clearOps, listOpsServices, getOpsMetrics } from '@/api/ops'
+import {
+  opsAsk, clearOps, listOpsServices, getOpsMetrics,
+  listOpsConversations, createOpsConversation, deleteOpsConversation, listOpsMessages
+} from '@/api/ops'
 
 const listRef = ref()
 const input = ref('')
 const loading = ref(false)
 const messages = ref([])
 const CURSOR_HTML = '<span class="stream-cursor"></span>'
+
+// ---- 会话历史 ----
+const sessions = ref([])
+const currentId = ref(null)
+const historyVisible = ref(false)
+const CURRENT_KEY = 'lion-current-ops-conv'
 
 const serviceOverview = ref([])
 const hostMetrics = ref({})
@@ -203,7 +247,119 @@ async function loadStatus() {
   statusLoading.value = false
 }
 
-onMounted(loadStatus)
+onMounted(async () => {
+  loadStatus()
+  await initSessions()
+})
+
+/** 初始化: 加载会话列表, 恢复上次会话或取第一个; 没有则新建 */
+async function initSessions() {
+  try {
+    sessions.value = (await listOpsConversations()) || []
+  } catch {
+    sessions.value = []
+  }
+  if (!sessions.value.length) {
+    await handleNew(true)
+    return
+  }
+  const saved = Number(localStorage.getItem(CURRENT_KEY))
+  const target = sessions.value.find((s) => s.id === saved) || sessions.value[0]
+  currentId.value = target.id
+  localStorage.setItem(CURRENT_KEY, String(target.id))
+  await loadMessages(target.id)
+}
+
+/**
+ * 判断 assistant 消息是否有实质内容。
+ * 工具调用过程中模型会产生 "-"/"."/"- " 等占位消息(渲染成空列表点), 需过滤掉。
+ */
+function hasSubstance(text) {
+  const cleaned = String(text || '')
+    .replace(/[\s#*>`_+\-]/g, '')                                  // 空白 + markdown 结构符
+    .replace(/[.,，。、;；:：!！?？·•'"“”‘’（）()\[\]【】]/g, '') // 标点
+  return cleaned.length > 0
+}
+
+/** 加载某会话的历史消息(过滤 system/tool、占位消息与工具调用过渡话术) */
+async function loadMessages(id) {
+  if (id == null) { messages.value = []; return }
+  try {
+    const list = (await listOpsMessages(id)) || []
+    // 1. 过滤 tool 消息与工具调用期间的占位消息("-"/"."等)
+    const cleaned = list
+      .filter((m) => m.role === 'user' || (m.role === 'assistant' && hasSubstance(m.content)))
+      .map((m) => ({ role: m.role, content: m.content }))
+    // 2. 一轮问答里模型常先输出过渡话术(如"我来读取应用日志。")再调工具,
+    //    过滤掉 tool 后会出现连续多条 assistant; 只保留每组连续 assistant 的最后一条(最终回答)
+    const merged = []
+    for (const m of cleaned) {
+      if (m.role === 'assistant' && merged.length && merged[merged.length - 1].role === 'assistant') {
+        merged[merged.length - 1] = m
+      } else {
+        merged.push(m)
+      }
+    }
+    messages.value = merged
+  } catch {
+    messages.value = []
+  }
+  scrollToBottom()
+}
+
+/** 切换会话 */
+async function switchSession(id) {
+  if (loading.value || id === currentId.value) return
+  currentId.value = id
+  localStorage.setItem(CURRENT_KEY, String(id))
+  historyVisible.value = false
+  await loadMessages(id)
+}
+
+/** 新建会话(silent=初始化时不提示) */
+async function handleNew(silent = false) {
+  if (loading.value) return
+  try {
+    const conv = await createOpsConversation()
+    sessions.value.unshift(conv)
+    currentId.value = conv.id
+    localStorage.setItem(CURRENT_KEY, String(conv.id))
+    messages.value = []
+    historyVisible.value = false
+    scrollToBottom()
+    if (!silent) ElMessage.success('已新建运维会话')
+  } catch (e) {
+    ElMessage.error('新建会话失败: ' + (e.message || '未知错误'))
+  }
+}
+
+/** 删除会话(需确认) */
+async function handleDeleteSession(sess) {
+  if (loading.value) return
+  try {
+    await ElMessageBox.confirm(`确定删除会话「${sess.title}」吗? 删除后不可恢复。`, '提示', {
+      type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消'
+    })
+  } catch {
+    return
+  }
+  try {
+    await deleteOpsConversation(sess.id)
+    sessions.value = sessions.value.filter((s) => s.id !== sess.id)
+    ElMessage.success('会话已删除')
+    if (sess.id === currentId.value) {
+      if (sessions.value.length) {
+        currentId.value = sessions.value[0].id
+        localStorage.setItem(CURRENT_KEY, String(currentId.value))
+        await loadMessages(currentId.value)
+      } else {
+        await handleNew(true)
+      }
+    }
+  } catch (e) {
+    ElMessage.error('删除失败: ' + (e.message || '未知错误'))
+  }
+}
 
 function renderMd(text = '') {
   let raw = String(text || '')
@@ -217,9 +373,6 @@ function renderMd(text = '') {
   raw = raw.replace(/\r\n?/g, '\n')
   // 去行尾空白 + 把所有连续换行(含段落间的 2 个)压成单个, 消除大段空白
   raw = raw.replace(/[ \t]+\n/g, '\n').replace(/\n{2,}/g, '\n')
-  // 关键: 把 markdown 标题(##/###)降级为加粗文本。h2/h3 是块级元素自带 margin,
-  // 即使换行压成单个也会渲染出空白行; 降级成 <strong> 后与正文同一个 <p>, 不再空行。
-  raw = raw.replace(/^#{1,6}\s+(.+)$/gm, '**$1**')
   // 3) 还原代码块(函数形式避免块内 $& 被当作替换模式)
   codeBlocks.forEach((block, i) => {
     raw = raw.replace(`\u0000CODE${i}\u0000`, () => block)
@@ -291,6 +444,16 @@ async function handleSend() {
   const text = input.value.trim()
   if (!text || loading.value) return
 
+  // 无会话时先建一个, 保证消息归属到具体会话
+  if (currentId.value == null) {
+    try {
+      const conv = await createOpsConversation()
+      sessions.value.unshift(conv)
+      currentId.value = conv.id
+      localStorage.setItem(CURRENT_KEY, String(conv.id))
+    } catch { /* 后端会在 ask 时用 convId=0 兜底 */ }
+  }
+
   messages.value.push({ role: 'user', content: text })
   input.value = ''
   loading.value = true
@@ -328,12 +491,13 @@ async function handleSend() {
 
   function finish() {
     closeStreaming()
+    refreshSessionsQuiet()
   }
 
   try {
     // 后端阻塞式一次性返回完整回复(规避流式工具调用缺陷),
     // 逐字打印机效果由前端 pump() 实现。
-    const full = await opsAsk(text)
+    const full = await opsAsk(text, currentId.value)
     reply = typeof full === 'string' ? full : String(full || '')
     if (!reply) reply = '（未收到模型回复，请检查后端模型调用或查看日志后重试）'
     pump()
@@ -343,18 +507,37 @@ async function handleSend() {
   }
 }
 
+/** 会话时间格式化: 今天显示 HH:mm, 否则 MM-DD HH:mm */
+function formatTime(t) {
+  if (!t) return ''
+  const d = new Date(t)
+  if (Number.isNaN(d.getTime())) return ''
+  const pad = (n) => String(n).padStart(2, '0')
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`
+  const today = new Date()
+  if (d.toDateString() === today.toDateString()) return hm
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}`
+}
+
+/** 静默刷新会话列表(首条消息后更新标题与排序) */
+async function refreshSessionsQuiet() {
+  try {
+    sessions.value = (await listOpsConversations()) || []
+  } catch { /* 忽略 */ }
+}
+
 async function handleClear() {
   if (loading.value) return
   try {
-    await ElMessageBox.confirm('确定清空运维对话上下文吗? 历史对话将被移除。', '提示', {
+    await ElMessageBox.confirm('确定清空当前会话上下文吗? 历史消息将被移除。', '提示', {
       type: 'warning', confirmButtonText: '清空', cancelButtonText: '取消'
     })
   } catch {
     return
   }
-  await clearOps()
+  await clearOps(currentId.value)
   messages.value = []
-  ElMessage.success('上下文已清空')
+  ElMessage.success('当前会话已清空')
 }
 </script>
 
@@ -396,66 +579,55 @@ async function handleClear() {
 }
 .header-right { display: flex; gap: 8px; }
 
-/* ============ 运维概览条 ============ */
+/* ============ 运维概览条(紧凑单行) ============ */
 .overview-bar {
-  flex: none; padding: 10px 0;
+  flex: none; padding: 7px 0;
   background: #fff; border-bottom: 1px solid var(--border);
   overflow-x: auto;
 }
 .overview-inner {
-  display: flex; gap: 10px;
+  display: flex; gap: 8px;
   width: var(--content-w); margin: 0 auto;
 }
 .metric-card {
-  position: relative; flex: 1; min-width: 140px;
-  padding: 10px 13px 9px;
-  border: 1px solid var(--border-light); border-radius: 10px;
-  background: #fff;
-  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
-  overflow: hidden;
+  position: relative; flex: 1; min-width: 0;
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 12px 9px; min-height: 40px;
+  border: 1px solid var(--border-light); border-radius: 8px;
+  background: #fff; overflow: hidden;
 }
-.metric-card::before {
-  content: ''; position: absolute; inset: 0 0 auto 0; height: 3px;
-  background: linear-gradient(90deg, #6a8ee8, #2d4a8f);
-  opacity: 0; transition: opacity 0.2s ease;
-}
-.metric-card:hover {
-  transform: translateY(-3px);
-  box-shadow: 0 10px 24px rgba(45,74,143,0.12);
-  border-color: #c9d6ef;
-}
-.metric-card:hover::before { opacity: 1; }
-.service-card { flex: 1.6; min-width: 250px; }
-.mc-top { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.service-card { flex: 1.5; min-width: 220px; }
+.mc-top, .mc-head { display: flex; align-items: center; gap: 5px; flex: none; }
 .mc-icon {
-  width: 22px; height: 22px; flex: none;
+  width: 18px; height: 18px; flex: none;
   display: flex; align-items: center; justify-content: center;
-  border-radius: 7px; font-size: 12px;
+  border-radius: 5px; font-size: 11px;
   background: var(--brand-light); color: var(--brand);
 }
-.mc-label { font-size: 11px; color: var(--text-secondary); font-weight: 500; }
+.mc-label { font-size: 11px; color: var(--text-secondary); font-weight: 500; white-space: nowrap; }
 .mc-value {
-  font-size: 22px; font-weight: 700; line-height: 1.1;
-  color: var(--text-primary); font-family: Consolas, Monaco, monospace;
+  margin-left: auto; font-size: 17px; font-weight: 700; line-height: 1;
+  color: var(--text-primary); font-family: Consolas, Monaco, monospace; white-space: nowrap;
 }
-.mc-value small { font-size: 13px; font-weight: 500; color: var(--text-secondary); margin-left: 2px; }
+.mc-value small { font-size: 11px; font-weight: 500; color: var(--text-secondary); margin-left: 1px; }
 .metric-card.lvl-warn .mc-value { color: #e6a23c; }
 .metric-card.lvl-error .mc-value { color: var(--danger); }
+/* 进度条压成卡片底部 2px 细线, 不占垂直空间 */
 .mc-bar {
-  height: 3px; margin: 7px 0 5px;
-  background: #eef1f7; border-radius: 4px; overflow: hidden;
+  position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
+  background: #eef1f7; overflow: hidden;
 }
 .mc-bar i {
-  display: block; height: 100%; border-radius: 4px;
+  display: block; height: 100%;
   background: linear-gradient(90deg, #6a8ee8, #2d4a8f);
   transition: width 0.5s ease;
 }
-.metric-card.lvl-warn .mc-bar i { background: linear-gradient(90deg, #f3c677, #e6a23c); }
-.metric-card.lvl-error .mc-bar i { background: linear-gradient(90deg, #f78989, #d03050); }
-.mc-sub { font-size: 11px; color: var(--text-placeholder); }
+.metric-card.lvl-warn .mc-bar i { background: #e6a23c; }
+.metric-card.lvl-error .mc-bar i { background: var(--danger); }
+.mc-sub { display: none; }
 
-.ov-services { display: flex; flex-wrap: wrap; gap: 8px 16px; }
-.ov-svc { display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 12px; }
+.ov-services { display: flex; align-items: center; gap: 10px; overflow: hidden; }
+.ov-svc { display: flex; align-items: center; gap: 5px; cursor: pointer; font-size: 11px; white-space: nowrap; }
 .ov-svc:hover .ov-svc-name { color: var(--brand); }
 .ov-dot {
   width: 8px; height: 8px; border-radius: 50%; flex: none;
@@ -645,13 +817,22 @@ async function handleClear() {
 <!-- markdown 全局样式(v-html 注入内容 scoped 不生效) -->
 <style>
 .markdown-body { line-height: 1.5; }
-/* 兜底: 所有块级元素 margin 压到极小, 避免任何块级结构产生空白行 */
+/* 章节标题: 显式层级样式(带左侧色条), 与正文拉开层次 */
 .markdown-body h1, .markdown-body h2, .markdown-body h3,
-.markdown-body h4, .markdown-body h5, .markdown-body h6 { margin: 4px 0 2px; color: var(--text-primary); font-size: 14px; }
-.markdown-body h1:first-child, .markdown-body h2:first-child, .markdown-body h3:first-child { margin-top: 0; }
-.markdown-body p { margin: 2px 0; }
-.markdown-body ul, .markdown-body ol { margin: 2px 0; padding-left: 20px; }
-.markdown-body li { margin: 1px 0; }
+.markdown-body h4, .markdown-body h5, .markdown-body h6 {
+  margin: 12px 0 6px; padding-left: 10px; line-height: 1.4;
+  color: var(--text-primary); font-weight: 700;
+  border-left: 3px solid var(--brand);
+}
+.markdown-body h1 { font-size: 16px; }
+.markdown-body h2 { font-size: 15px; }
+.markdown-body h3 { font-size: 14px; }
+.markdown-body h4, .markdown-body h5, .markdown-body h6 { font-size: 13.5px; }
+.markdown-body h1:first-child, .markdown-body h2:first-child,
+.markdown-body h3:first-child { margin-top: 0; }
+.markdown-body p { margin: 4px 0; }
+.markdown-body ul, .markdown-body ol { margin: 4px 0; padding-left: 22px; }
+.markdown-body li { margin: 2px 0; }
 .markdown-body strong { color: var(--text-primary); font-weight: 600; }
 .markdown-body code {
   padding: 1px 5px; border-radius: 4px;
@@ -683,4 +864,42 @@ async function handleClear() {
   margin-left: 2px; animation: cursor-blink 0.8s infinite;
 }
 @keyframes cursor-blink { 0%, 50% { opacity: 1; } 51%, 100% { opacity: 0; } }
+
+/* ============ 历史会话抽屉(header 按钮徽章 + 抽屉内容) ============ */
+.history-count {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 16px; height: 16px; padding: 0 4px; margin-left: 5px;
+  border-radius: 8px; background: #3e6cc7; color: #fff;
+  font-size: 10px; line-height: 1;
+}
+.ops-history-drawer .el-drawer__header { margin-bottom: 12px; font-weight: 600; color: var(--text-primary); }
+.ops-history-drawer .el-drawer__body { padding: 0 16px 16px; display: flex; flex-direction: column; }
+.hist-top { padding-bottom: 12px; }
+.hist-new { width: 100%; }
+.hist-list { flex: 1; }
+.hist-item {
+  display: flex; align-items: center; gap: 9px;
+  padding: 10px; margin-bottom: 6px; border-radius: 9px;
+  border: 1px solid transparent; cursor: pointer; transition: background 0.15s, border-color 0.15s;
+}
+.hist-item:hover { background: #f4f7fd; }
+.hist-item.active { background: #eaf0fc; border-color: #cddaf3; }
+.hist-ico {
+  flex: none; width: 30px; height: 30px; display: flex; align-items: center; justify-content: center;
+  border-radius: 8px; font-size: 15px; color: #3e6cc7; background: #eef3fd;
+}
+.hist-info { flex: 1; min-width: 0; }
+.hist-title {
+  font-size: 12.5px; color: var(--text-primary); font-weight: 500;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.hist-item.active .hist-title { color: #2d4a8f; font-weight: 600; }
+.hist-time { font-size: 10.5px; color: var(--text-placeholder); margin-top: 3px; }
+.hist-del { flex: none; font-size: 15px; color: var(--text-placeholder); cursor: pointer; }
+.hist-del:hover { color: #e74c3c; }
+.hist-empty { text-align: center; color: var(--text-placeholder); font-size: 12px; padding: 40px 0; }
+.hist-foot {
+  padding-top: 12px; margin-top: 8px; border-top: 1px solid var(--border-light);
+  font-size: 10.5px; color: var(--text-placeholder); text-align: center;
+}
 </style>

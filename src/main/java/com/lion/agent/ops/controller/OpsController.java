@@ -2,6 +2,7 @@ package com.lion.agent.ops.controller;
 
 import com.lion.agent.ai.memory.UserChatMemoryProvider;
 import com.lion.agent.common.R;
+import com.lion.agent.common.util.ChatUtils;
 import com.lion.agent.common.util.SseUtils;
 import com.lion.agent.common.util.UserContextUtils;
 import com.lion.agent.ops.assistant.OpsAssistant;
@@ -9,11 +10,18 @@ import com.lion.agent.ops.config.OpsProperties;
 import com.lion.agent.ops.service.OpsHealthService;
 import com.lion.agent.ops.service.OpsLogService;
 import com.lion.agent.ops.service.OpsMetricsService;
+import com.lion.agent.pojo.vo.ConversationVO;
+import com.lion.agent.pojo.vo.MessageVO;
+import com.lion.agent.service.ChatService;
+import com.lion.agent.service.ConversationService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.constraints.NotBlank;
 import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -29,10 +37,11 @@ import java.util.concurrent.CompletableFuture;
 /**
  * 运维助手接口(需登录): 独立的运维对话, 与通用对话助手上下文隔离。
  * <p>
- * memoryId 使用 "ops:{userId}", 与通用助手 "chat:{userId}:{convId}" 隔离,
- * 复用同一套按 memoryId 持久化的会话记忆与 LLM 调用日志链路。
+ * 会话模型(与通用对话一致, 用 biz_type=ops 隔离): 一个用户可建多个运维会话,
+ * 每个会话对应 memoryId "ops:{userId}:{conversationId}", 消息落 chat_message 表,
+ * 服务重启后历史可回放。旧版单会话 "ops:{userId}" 仅作兼容保留在 legacyMemoryId()。
  */
-@Tag(name = "运维助手", description = "运维场景对话 / 真实服务状态 / 流式问答 / 清空上下文(需登录)")
+@Tag(name = "运维助手", description = "运维场景对话 / 真实服务状态 / 流式问答 / 会话历史 / 清空上下文(需登录)")
 @RestController
 @RequestMapping("/api/ops")
 public class OpsController {
@@ -45,22 +54,66 @@ public class OpsController {
     private final OpsHealthService healthService;
     private final OpsMetricsService metricsService;
     private final OpsLogService logService;
+    private final ConversationService conversationService;
+    private final ChatService chatService;
 
     public OpsController(OpsAssistant opsAssistant, UserChatMemoryProvider memoryProvider,
                          OpsProperties properties, OpsHealthService healthService,
-                         OpsMetricsService metricsService, OpsLogService logService) {
+                         OpsMetricsService metricsService, OpsLogService logService,
+                         ConversationService conversationService, ChatService chatService) {
         this.opsAssistant = opsAssistant;
         this.memoryProvider = memoryProvider;
         this.properties = properties;
         this.healthService = healthService;
         this.metricsService = metricsService;
         this.logService = logService;
+        this.conversationService = conversationService;
+        this.chatService = chatService;
     }
 
-    /** 运维会话 memoryId(按用户隔离, 与通用助手前缀不同) */
-    private String memoryId() {
-        return "ops:" + UserContextUtils.currentUserId();
+    /** 运维会话 memoryId(按会话隔离, 形如 ops:{userId}:{conversationId}) */
+    private String memoryId(Long userId, Long conversationId) {
+        if (conversationId == null) {
+            return ChatUtils.opsMemoryId(userId, 0L); // 兼容未传会话id的调用
+        }
+        return ChatUtils.opsMemoryId(userId, conversationId);
     }
+
+    // ==================== 会话管理(biz_type=ops) ====================
+
+    /** 当前用户的运维会话列表(按更新时间倒序) */
+    @Operation(summary = "运维会话列表", description = "当前用户的运维会话, 按更新时间倒序")
+    @GetMapping("/conversations")
+    public R<List<ConversationVO>> conversations() {
+        return R.ok(conversationService.list(UserContextUtils.currentUserId(), ChatUtils.BIZ_OPS));
+    }
+
+    /** 新建运维会话 */
+    @Operation(summary = "新建运维会话", description = "默认标题\"新对话\"")
+    @PostMapping("/conversations")
+    public R<ConversationVO> createConversation() {
+        return R.ok(conversationService.create(UserContextUtils.currentUserId(), ChatUtils.BIZ_OPS));
+    }
+
+    /** 删除运维会话(仅限本人、仅运维类型), 同时清理消息与记忆 */
+    @Operation(summary = "删除运维会话", description = "同时清理 chat_message 记录与 LangChain4j 记忆")
+    @DeleteMapping("/conversations/{id}")
+    public R<Void> deleteConversation(@Parameter(description = "会话id", required = true) @PathVariable("id") Long conversationId) {
+        Long userId = UserContextUtils.currentUserId();
+        if (conversationService.delete(userId, conversationId, ChatUtils.BIZ_OPS)) {
+            chatService.clear(ChatUtils.opsMemoryId(userId, conversationId));
+        }
+        return R.ok();
+    }
+
+    /** 某运维会话的历史消息(过滤系统提示, 供切换会话回放) */
+    @Operation(summary = "运维会话历史消息", description = "过滤系统提示, 按先后顺序返回")
+    @GetMapping("/messages")
+    public R<List<MessageVO>> messages(@Parameter(description = "会话id", required = true) @RequestParam("conversationId") Long conversationId) {
+        return R.ok(chatService.listMessages(ChatUtils.opsMemoryId(UserContextUtils.currentUserId(), conversationId)));
+    }
+
+    // ==================== 真实运维数据 ====================
 
     /** 真实服务状态列表(HTTP 探测配置的 health-url) */
     @Operation(summary = "真实服务状态列表", description = "对配置的每个服务健康地址发起真实探测")
@@ -100,11 +153,18 @@ public class OpsController {
         return R.ok(logService.query(keyword, level, lines, startDate, endDate));
     }
 
+    // ==================== 问答 ====================
+
     /** 非流式运维问答(兼容保留) */
     @Operation(summary = "运维问答(阻塞式)")
     @GetMapping("/ask")
-    public R<String> ask(@RequestParam @NotBlank String message) {
-        return R.ok(opsAssistant.chat(memoryId(), message.trim()));
+    public R<String> ask(
+            @RequestParam @NotBlank String message,
+            @RequestParam(required = false) Long conversationId) {
+        Long userId = UserContextUtils.currentUserId();
+        Long convId = ensureConversation(userId, conversationId);
+        conversationService.renameIfDefault(convId, message);
+        return R.ok(opsAssistant.chat(memoryId(userId, convId), message.trim()));
     }
 
     /**
@@ -121,9 +181,14 @@ public class OpsController {
      */
     @Operation(summary = "运维流式问答(SSE)", description = "text/event-stream, data: <段>, 结束 data: [DONE]")
     @GetMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public SseEmitter stream(@RequestParam @NotBlank String message) {
-        String mid = memoryId();
+    public SseEmitter stream(
+            @RequestParam @NotBlank String message,
+            @RequestParam(required = false) Long conversationId) {
+        Long userId = UserContextUtils.currentUserId();
+        Long convId = ensureConversation(userId, conversationId);
+        String mid = memoryId(userId, convId);
         String text = message.trim();
+        conversationService.renameIfDefault(convId, text);
         SseEmitter emitter = new SseEmitter(180_000L);
         CompletableFuture.runAsync(() -> {
             try {
@@ -167,11 +232,20 @@ public class OpsController {
         return chunks;
     }
 
-    /** 清空运维会话上下文 */
-    @Operation(summary = "清空运维会话上下文")
+    /** 清空指定运维会话上下文(不删除会话与历史记录) */
+    @Operation(summary = "清空运维会话上下文", description = "仅清除 LangChain4j 记忆, 不删除会话与历史记录")
     @PostMapping("/clear")
-    public R<Void> clear() {
-        memoryProvider.clear(memoryId());
+    public R<Void> clear(@RequestParam(required = false) Long conversationId) {
+        Long userId = UserContextUtils.currentUserId();
+        chatService.clear(memoryId(userId, conversationId));
         return R.ok();
+    }
+
+    /** 会话为空时自动新建, 保证始终返回一个有效会话id */
+    private Long ensureConversation(Long userId, Long conversationId) {
+        if (conversationId == null) {
+            return conversationService.create(userId, ChatUtils.BIZ_OPS).getId();
+        }
+        return conversationId;
     }
 }

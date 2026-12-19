@@ -40,17 +40,25 @@ DROP TABLE IF EXISTS `chat_memory`;
 
 -- 会话表(一个用户可建多个会话; 对应 chat_message.memory_id 形如 chat:{userId}:{conversationId})
 -- 说明: 若为旧库(已建 chat_message), 只需执行本段新增该表即可, chat_message 无需改动
+-- biz_type: 业务类型, chat=通用对话助手, ops=智能运维助手; 两类会话列表互相隔离
 DROP TABLE IF EXISTS `chat_conversation`;
 CREATE TABLE IF NOT EXISTS `chat_conversation` (
     `id`          BIGINT       NOT NULL AUTO_INCREMENT COMMENT '会话id',
     `user_id`     BIGINT       NOT NULL COMMENT '所属用户id',
     `title`       VARCHAR(128) NOT NULL DEFAULT '新对话' COMMENT '会话标题',
+    `biz_type`    VARCHAR(16)  NOT NULL DEFAULT 'chat' COMMENT '业务类型: chat=通用对话, ops=智能运维',
     `create_time` DATETIME     DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `update_time` DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     PRIMARY KEY (`id`),
-    KEY `idx_user` (`user_id`, `update_time`)
+    KEY `idx_user_biz` (`user_id`, `biz_type`, `update_time`)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='会话表';
+
+-- ★ 存量库升级(已建 chat_conversation 的环境执行一次, 新库用上面的 CREATE TABLE 即可):
+-- ALTER TABLE `chat_conversation`
+--     ADD COLUMN `biz_type` VARCHAR(16) NOT NULL DEFAULT 'chat' COMMENT '业务类型: chat=通用对话, ops=智能运维' AFTER `title`,
+--     DROP INDEX `idx_user`,
+--     ADD INDEX `idx_user_biz` (`user_id`, `biz_type`, `update_time`);
 
 -- 对话消息明细表(每条消息一行, 便于按用户/角色查询历史对话)
 CREATE TABLE IF NOT EXISTS `chat_message` (

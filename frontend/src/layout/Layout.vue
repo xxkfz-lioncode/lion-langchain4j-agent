@@ -89,6 +89,11 @@
         </div>
 
         <div class="header-right">
+          <el-tooltip content="帮助文档" placement="bottom">
+            <el-icon class="header-icon help-icon" @click="router.push('/ai-services')">
+              <QuestionFilled />
+            </el-icon>
+          </el-tooltip>
           <el-tooltip content="刷新" placement="bottom">
             <el-icon class="header-icon" @click="handleRefresh"><Refresh /></el-icon>
           </el-tooltip>
@@ -207,14 +212,14 @@ import {
   Connection,
   Tools,
   Coin,
-  SetUp,
   Odometer,
   Picture,
   WarningFilled,
   Link,
   TopRight,
   EditPen,
-  Files
+  Files,
+  QuestionFilled
 } from '@element-plus/icons-vue'
 import { ElMessageBox } from 'element-plus'
 import { getInfo, logout } from '@/api/auth'
@@ -241,7 +246,6 @@ const MENU = [
       { path: '/ops-logs', label: '日志查看', icon: Document }
     ]
   },
-  { type: 'item', path: '/ai-services', label: 'AI Services 指南', icon: SetUp },
   {
     type: 'group', key: 'kb', label: '知识库', icon: Collection,
     children: [
@@ -735,6 +739,10 @@ onUnmounted(() => {
 
 .header-icon:hover {
   color: #2d4a8f;
+}
+
+.help-icon {
+  color: #3e6cc7;
 }
 
 .user-info {
