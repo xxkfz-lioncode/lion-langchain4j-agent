@@ -225,13 +225,25 @@
                     class="ed-inline-label wide req"
                     title="枚举可选值（必填）：AI 抽到的内容会归一到这组取值，填表页渲染为下拉框；至少 2 个"
                   >可选值</span>
-                  <el-input
-                    v-model="f.optionsText"
-                    size="small"
-                    class="ed-in-options"
+                  <div
+                    class="ed-in-options ed-enum-trigger"
                     :class="{ 'is-invalid': enumOptionsInvalid(f) }"
-                    placeholder="逗号分隔，如 高,中,低"
-                  />
+                    title="点击维护枚举可选值"
+                    @click="openEnumEditor(f)"
+                  >
+                    <template v-if="parseOptions(f.optionsText).length">
+                      <span
+                        v-for="(opt, oi) in parseOptions(f.optionsText).slice(0, 4)"
+                        :key="oi"
+                        class="ed-enum-chip"
+                      >{{ opt }}</span>
+                      <span v-if="parseOptions(f.optionsText).length > 4" class="ed-enum-more">
+                        +{{ parseOptions(f.optionsText).length - 4 }}
+                      </span>
+                    </template>
+                    <span v-else class="ed-enum-placeholder">点击维护可选值</span>
+                    <el-icon class="ed-enum-edit"><EditPen /></el-icon>
+                  </div>
                 </template>
               </div>
 
@@ -323,6 +335,48 @@
         </div>
       </div>
     </el-drawer>
+
+    <!-- 枚举可选值维护弹窗: 逐行编辑, 确认后回写到字段的 optionsText -->
+    <el-dialog
+      v-model="enumEditorOpen"
+      :title="enumDialogTitle"
+      width="440px"
+      draggable
+      :close-on-click-modal="false"
+      append-to-body
+    >
+      <div class="enum-dlg-tip">
+        填表页将渲染为下拉框，AI 抽取到的内容会归一到这里的取值；至少填写 2 个。
+      </div>
+      <div class="enum-dlg-rows">
+        <div v-for="(opt, i) in enumDraft" :key="i" class="enum-dlg-row">
+          <span class="enum-dlg-idx">{{ i + 1 }}</span>
+          <el-input
+            v-model="enumDraft[i]"
+            size="default"
+            maxlength="40"
+            :placeholder="`可选值 ${i + 1}`"
+            @keyup.enter="appendEnumRow"
+          />
+          <el-icon class="enum-dlg-del" title="删除这一行" @click="removeEnumOption(i)">
+            <Delete />
+          </el-icon>
+        </div>
+        <div v-if="!enumDraft.length" class="enum-dlg-empty">还没有可选值，点下方「添加一行」开始</div>
+      </div>
+      <button type="button" class="enum-dlg-addrow" @click="appendEnumRow">
+        <el-icon><Plus /></el-icon> 添加一行
+      </button>
+      <div class="enum-dlg-foot">
+        <span class="enum-dlg-count" :class="{ err: enumDraft.length < 2 }">
+          已添加 {{ enumDraft.length }} 个（至少 2 个）
+        </span>
+      </div>
+      <template #footer>
+        <el-button @click="enumEditorOpen = false">取消</el-button>
+        <el-button type="primary" @click="confirmEnumEditor">确定</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -331,7 +385,7 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  Files, Search, Refresh, Plus, Delete, Top, Bottom, ArrowRight
+  Files, Search, Refresh, Plus, Delete, Top, Bottom, ArrowRight, EditPen, Close
 } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import {
@@ -408,6 +462,11 @@ function onFieldTypeChange(f) {
   if (!isTextualType(f.type)) {
     f.format = ''
     f.rules = f.rules.filter((r) => r.kind !== 'length')
+  }
+  // 切到枚举时: 折叠态看不到可选值入口, 自动展开并直接弹出维护窗
+  if (f.type === 'enum') {
+    f.open = true
+    openEnumEditor(f)
   }
 }
 
@@ -525,6 +584,72 @@ function serializeRule(r) {
     out.op = r.op || 'lte'
   }
   return out
+}
+
+/** 把 optionsText(逗号分隔) 解析成去重后的值数组, 供触发框展示与弹窗初始化 */
+function parseOptions(text) {
+  const seen = new Set()
+  const out = []
+  for (const raw of (text || '').split(/[,，]/)) {
+    const v = raw.trim()
+    if (v && !seen.has(v)) {
+      seen.add(v)
+      out.push(v)
+    }
+  }
+  return out
+}
+
+// ---- 枚举可选值维护弹窗 ----
+const enumEditorOpen = ref(false)
+const enumDraft = ref([])
+const enumFieldLabel = ref('')
+const enumFieldKey = ref('')
+let enumEditingField = null // 当前正在编辑的字段引用
+
+const enumDialogTitle = computed(() => {
+  const name = enumFieldLabel.value || enumFieldKey.value
+  return name ? `维护枚举可选值 · ${name}` : '维护枚举可选值'
+})
+
+function openEnumEditor(f) {
+  enumEditingField = f
+  enumFieldLabel.value = f.label || ''
+  enumFieldKey.value = f.key || ''
+  // 保留空行用于直接编辑, 过滤纯空串但保留顺序
+  enumDraft.value = parseOptions(f.optionsText)
+  enumEditorOpen.value = true
+}
+
+/** 末尾追加一行空输入, 用户可直接编辑 */
+function appendEnumRow() {
+  enumDraft.value.push('')
+}
+
+function removeEnumOption(i) {
+  enumDraft.value.splice(i, 1)
+}
+
+function confirmEnumEditor() {
+  const cleaned = []
+  const seen = new Set()
+  for (const raw of enumDraft.value) {
+    const v = (raw || '').trim()
+    if (!v) continue
+    if (seen.has(v)) {
+      ElMessage.warning(`可选值「${v}」重复，请修改后再保存`)
+      return
+    }
+    seen.add(v)
+    cleaned.push(v)
+  }
+  if (cleaned.length < 2) {
+    ElMessage.warning('枚举字段至少需要 2 个可选值')
+    return
+  }
+  if (enumEditingField) enumEditingField.optionsText = cleaned.join(',')
+  enumEditorOpen.value = false
+  enumEditingField = null
 }
 
 /** 枚举可选值是否未填好(少于 2 个): 用于边框标红与行内提示, 与保存校验同一条规则 */
@@ -920,9 +1045,91 @@ onMounted(loadTemplates)
 /* 必填标记: 枚举可选值没有默认值, 空着必须能看出来 */
 .ed-inline-label.req { color: #7b83a8; }
 .ed-inline-label.req::after { content: '*'; color: #e2604a; margin-left: 1px; }
-/* 枚举可选值: 固定宽度并靠右, 与左侧说明输入框区分开 */
+/* 枚举可选值: 点击展开弹窗维护, 这里只做只读回显 */
 .ed-in-options { flex: none; width: 260px; }
-.ed-in-options.is-invalid :deep(.el-input__wrapper) { box-shadow: 0 0 0 1px #e2604a inset; }
+.ed-enum-trigger {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 2px 24px 2px 8px;
+  border: 1px solid #dcdfe6;
+  border-radius: 4px;
+  background: #fff;
+  cursor: pointer;
+  position: relative;
+  overflow: hidden;
+  transition: border-color 0.2s;
+}
+.ed-enum-trigger:hover { border-color: #c7d4f0; }
+.ed-enum-trigger.is-invalid { border-color: #e2604a; }
+.ed-enum-chip {
+  flex: none;
+  max-width: 52px;
+  padding: 0 6px;
+  font-size: 11px;
+  line-height: 18px;
+  color: #2d4a8f;
+  background: #eef2fb;
+  border-radius: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ed-enum-more { flex: none; font-size: 11px; color: #909399; }
+.ed-enum-placeholder { font-size: 12px; color: #b0b7c6; }
+.ed-enum-edit {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 12px;
+  color: #b0b7c6;
+}
+
+/* 枚举维护弹窗 */
+.enum-dlg-tip { font-size: 12px; line-height: 1.6; color: #8b93a8; margin-bottom: 12px; }
+.enum-dlg-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 12px;
+  background: #f8faff;
+  border: 1px dashed #e3eaf7;
+  border-radius: 8px;
+}
+.enum-dlg-row { display: flex; align-items: center; gap: 8px; }
+.enum-dlg-idx {
+  flex: none;
+  width: 20px;
+  text-align: center;
+  font-size: 12px;
+  color: #b0b7c6;
+}
+.enum-dlg-row .el-input { flex: 1; }
+.enum-dlg-del { flex: none; font-size: 15px; color: #b0b7c6; cursor: pointer; }
+.enum-dlg-del:hover { color: #e2604a; }
+.enum-dlg-empty { font-size: 12px; color: #b0b7c6; padding: 6px 0; }
+.enum-dlg-addrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 10px;
+  padding: 6px 10px;
+  border: 1px dashed #c7d4f0;
+  border-radius: 6px;
+  background: #fff;
+  color: #2d4a8f;
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+.enum-dlg-addrow:hover { border-color: #2d4a8f; background: #eef2fb; }
+.enum-dlg-foot { margin-top: 10px; }
+.enum-dlg-count { font-size: 12px; color: #8b93a8; }
+.enum-dlg-count.err { color: #e2604a; }
 .ed-field-err {
   margin-top: 6px;
   padding-left: 34px;

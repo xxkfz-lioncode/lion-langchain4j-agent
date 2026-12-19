@@ -221,6 +221,12 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
+        <!-- OSHI: 运维助手读取本机真实指标(CPU/内存/磁盘/JVM进程), 纯本地无需外部组件 -->
+        <dependency>
+            <groupId>com.github.oshi</groupId>
+            <artifactId>oshi-core</artifactId>
+            <version>6.6.5</version>
+        </dependency>
         <!-- Skills: 把 markdown "技能说明文档"当工具源, 让 LLM 按需读取作为上下文; 与 MCP 一起注册到 ManualAssistant -->
         <dependency>
             <groupId>dev.langchain4j</groupId>

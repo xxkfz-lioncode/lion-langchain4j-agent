@@ -30,6 +30,20 @@ const routes = [
         meta: { title: '对话助手', requiresAuth: true }
       },
       {
+        // 运维对话(独立 SRE Copilot: 只读运维对话)
+        path: 'ops-assistant',
+        name: 'ops-assistant',
+        component: () => import('@/views/OpsAssistantView.vue'),
+        meta: { title: '运维对话', parentTitle: '智能运维', requiresAuth: true }
+      },
+      {
+        // 日志查看(真实日志文件: 关键字/级别/行数过滤)
+        path: 'ops-logs',
+        name: 'ops-logs',
+        component: () => import('@/views/OpsLogView.vue'),
+        meta: { title: '日志查看', parentTitle: '智能运维', requiresAuth: true }
+      },
+      {
         // 知识库管理(全宽表格: 上传/解析/删除文档)
         path: 'rag',
         name: 'rag',

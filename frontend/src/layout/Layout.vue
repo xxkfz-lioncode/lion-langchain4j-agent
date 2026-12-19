@@ -234,6 +234,13 @@ const MIMO_URL = import.meta.env.VITE_MIMO_URL || 'http://127.0.0.1:9001/login'
 const MENU = [
   { type: 'item', path: '/home', label: '首页', icon: HomeFilled },
   { type: 'item', path: '/chat', label: '对话助手', icon: ChatDotRound },
+  {
+    type: 'group', key: 'ops', label: '智能运维', icon: Cpu,
+    children: [
+      { path: '/ops-assistant', label: '运维对话', icon: ChatDotRound },
+      { path: '/ops-logs', label: '日志查看', icon: Document }
+    ]
+  },
   { type: 'item', path: '/ai-services', label: 'AI Services 指南', icon: SetUp },
   {
     type: 'group', key: 'kb', label: '知识库', icon: Collection,

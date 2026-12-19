@@ -139,6 +139,24 @@ management:
       show-details: always
 
 
+# 运维助手配置
+# services: 被监控的服务清单, 健康地址指向真实的 /actuator/health 端点。
+# 想监控更多服务, 按同样格式添加即可(可以是本机其它端口, 或内网其它机器)。
+ops:
+  log-file: logs/lion-agent.log
+  services:
+    - name: lion-agent
+      system: 智能体平台
+      health-url: http://127.0.0.1:${SERVER_PORT:8080}/actuator/health
+      version: 0.0.1-SNAPSHOT
+  # 命令执行工具(只读白名单, 自动适配 Windows/Linux, 默认启用)
+  command:
+    timeout-seconds: 10
+    max-output-chars: 12000
+    # 追加自定义只读命令(与内置白名单合并), 如需要可解开注释
+    # extra-allowed-commands: [ myinfo, myscript ]
+
+
 # 在线接口文档(springdoc OpenAPI / Swagger UI)
 springdoc:
   api-docs:
@@ -151,6 +169,16 @@ springdoc:
     doc-expansion: none
 
 logging:
+  # 日志文件落地(智能运维 getServiceLogs 读取真实日志的依赖):
+  # 默认只输出控制台, 不落地文件; 这里开启后写到 logs/lion-agent.log,
+  # 与 ops.log-file 配置保持一致。按大小滚动, 单文件 10MB, 保留 7 天。
+  file:
+    name: logs/lion-agent.log
+  logback:
+    rollingpolicy:
+      max-file-size: 10MB
+      max-history: 7
+      total-size-cap: 100MB
   level:
     com.lion.agent: info
     # MCP stdio 子进程: 其 stderr(子进程日志)与协议事件默认在 debug 级别,
