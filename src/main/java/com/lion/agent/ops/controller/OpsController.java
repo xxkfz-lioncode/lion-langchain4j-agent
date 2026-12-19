@@ -1,6 +1,7 @@
 package com.lion.agent.ops.controller;
 
 import com.lion.agent.ai.memory.UserChatMemoryProvider;
+import com.lion.agent.ai.observability.LlmCallContext;
 import com.lion.agent.common.R;
 import com.lion.agent.common.util.ChatUtils;
 import com.lion.agent.common.util.SseUtils;
@@ -49,7 +50,6 @@ public class OpsController {
     private static final String STREAM_DONE = "[DONE]";
 
     private final OpsAssistant opsAssistant;
-    private final UserChatMemoryProvider memoryProvider;
     private final OpsProperties properties;
     private final OpsHealthService healthService;
     private final OpsMetricsService metricsService;
@@ -62,7 +62,6 @@ public class OpsController {
                          OpsMetricsService metricsService, OpsLogService logService,
                          ConversationService conversationService, ChatService chatService) {
         this.opsAssistant = opsAssistant;
-        this.memoryProvider = memoryProvider;
         this.properties = properties;
         this.healthService = healthService;
         this.metricsService = metricsService;
@@ -164,7 +163,14 @@ public class OpsController {
         Long userId = UserContextUtils.currentUserId();
         Long convId = ensureConversation(userId, conversationId);
         conversationService.renameIfDefault(convId, message);
-        return R.ok(opsAssistant.chat(memoryId(userId, convId), message.trim()));
+        String mid = memoryId(userId, convId);
+        // 开启 LLM 调用上下文: 让监听器拿到 bizId/userId 落 llm_call_log(追踪ID)
+        LlmCallContext.begin(mid);
+        try {
+            return R.ok(opsAssistant.chat(mid, message.trim()));
+        } finally {
+            LlmCallContext.end(mid);
+        }
     }
 
     /**
@@ -191,6 +197,9 @@ public class OpsController {
         conversationService.renameIfDefault(convId, text);
         SseEmitter emitter = new SseEmitter(180_000L);
         CompletableFuture.runAsync(() -> {
+            // 在异步线程内开启上下文(ThreadLocal 线程隔离): 让工具循环各轮模型调用
+            // 都能拿到 bizId/userId 落 llm_call_log; 注册到活跃表供跨线程 rebind 接回
+            LlmCallContext.begin(mid);
             try {
                 // 阻塞等待期间前端会显示自带的 thinking-dots 动画, 无需后端推提示
                 String reply = opsAssistant.chat(mid, text);
@@ -212,6 +221,8 @@ public class OpsController {
                     // 连接已断开
                 }
                 emitter.completeWithError(e);
+            } finally {
+                LlmCallContext.end(mid);
             }
         });
         return emitter;

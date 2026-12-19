@@ -124,14 +124,14 @@ public final class LlmCallContext {
         HOLDER.remove();
     }
 
-    /** 解析 memoryId 构造上下文(userId 从 chat:{userId}:... 解析, 解析失败为 null) */
+    /** 解析 memoryId 构造上下文(userId 从 chat:{userId}:... / ops:{userId}:... 解析, 解析失败为 null) */
     private static Context of(String memoryId) {
         Long userId = null;
-        if (memoryId != null && memoryId.startsWith("chat:")) {
+        if (memoryId != null && (memoryId.startsWith("chat:") || memoryId.startsWith("ops:"))) {
             try {
                 userId = Long.valueOf(memoryId.split(":")[1]);
             } catch (RuntimeException ignore) {
-                // 非 chat: 前缀的 memoryId(如联调测试), userId 置空
+                // 非 chat:/ops: 前缀的 memoryId(如联调测试), userId 置空
             }
         }
         String bizId = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
